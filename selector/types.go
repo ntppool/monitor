@@ -56,7 +56,8 @@ type monitorCandidate struct {
 	LastConstraintCheck      *time.Time // When constraint resolution was last checked
 	PauseReason              *string    // Reason why monitor was paused
 	// Silent is set when monitor-api hasn't heard from the monitor within
-	// silentMonitorAfter, or ever; such a monitor starts no trials.
+	// monitorsettings.SilentMonitorAfter, or ever; such a monitor starts no
+	// trials.
 	Silent bool
 }
 

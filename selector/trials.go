@@ -15,12 +15,6 @@ import (
 // few reviews; it is a change-limit group of its own.
 const maxReserveMovesPerReview = 20
 
-// silentMonitorAfter is how long monitor-api can go without hearing from a
-// monitor (monitors.last_seen) before its reserve rows stop starting trials.
-// A trial of such a monitor would get no samples and only hold a slot for
-// candidate_window. Its other rows are left alone.
-const silentMonitorAfter = 7 * 24 * time.Hour
-
 // Reasons for the status changes of the trial rule.
 const (
 	reasonReserveBlocked = "reserve: blocked"

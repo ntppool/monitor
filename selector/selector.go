@@ -14,6 +14,7 @@ import (
 	"go.ntppool.org/common/database/pgdb"
 	"go.ntppool.org/common/logger"
 	"go.ntppool.org/common/metricsserver"
+	shared "go.ntppool.org/common/monitorsettings"
 	"go.ntppool.org/common/version"
 	"go.ntppool.org/monitor/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"
@@ -371,7 +372,10 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		ServerID:               serverID,
 		SampleWindowSeconds:    settings.SampleWindow.Duration.Seconds(),
 		CandidateWindowSeconds: settings.CandidateWindow.Duration.Seconds(),
-		SilentSeconds:          silentMonitorAfter.Seconds(),
+		// A silent monitor's reserve rows start no trials: a trial would get
+		// no samples and only hold a slot for candidate_window. The api uses
+		// the same span when it places a new server.
+		SilentSeconds: shared.SilentMonitorAfter.Seconds(),
 	})
 	if err != nil {
 		return reviewOutcome{}, fmt.Errorf("failed to get monitor priority: %w", err)
