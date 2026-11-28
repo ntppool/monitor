@@ -5,6 +5,7 @@ package selector
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -591,7 +592,7 @@ func TestPausedRowWithoutSamplesUnpauses(t *testing.T) {
 
 	// One healthy active monitor keeps the server out of the emergency block
 	// that stops all changes when no monitor is healthy.
-	factory.CreateTestMonitor(t, activeMonitorID, "active.test", monitorAccountID, "198.51.100.202", "active")
+	factory.CreateTestMonitor(t, activeMonitorID, "unpause-active.test", monitorAccountID, "198.51.100.202", "active")
 	factory.CreateTestServerScore(t, serverID, activeMonitorID, "active", 20)
 	rtt := int32(25000)
 	for i := range 5 {
@@ -602,7 +603,7 @@ func TestPausedRowWithoutSamplesUnpauses(t *testing.T) {
 	// account differs from the server's): one with only a 30h old sample,
 	// one that never had a sample.
 	for id, ip := range map[int64]string{oldSampleID: "203.0.113.202", neverSampledID: "203.0.113.203"} {
-		factory.CreateTestMonitor(t, id, "paused.test", monitorAccountID, ip, "active")
+		factory.CreateTestMonitor(t, id, fmt.Sprintf("paused-%d.test", id), monitorAccountID, ip, "active")
 		factory.CreateTestServerScore(t, serverID, id, "paused", 0)
 		_, err := tdb.Exec(tdb.Context(), `UPDATE server_scores
 			SET pause_reason = 'constraint', constraint_violation_type = 'account',
@@ -642,10 +643,11 @@ func TestReviewWithReserveRows(t *testing.T) {
 		silentCandidate  = 93104
 		sameAccountID    = 93105
 		freeReserveID    = 93106
+		silentReserveID  = 93107
 	)
 	cleanup := func() {
 		cleanupReviewServer(t, tdb, serverID,
-			[]int64{activeID, silentCandidate, sameAccountID, freeReserveID},
+			[]int64{activeID, silentCandidate, sameAccountID, freeReserveID, silentReserveID},
 			[]int64{serverAccountID, monitorAccountID})
 	}
 	cleanup()
@@ -658,7 +660,7 @@ func TestReviewWithReserveRows(t *testing.T) {
 	factory.CreateTestAccount(t, monitorAccountID, "monitor-account")
 	factory.CreateTestServer(t, serverID, "192.0.2.212", "v4", &accountID)
 
-	factory.CreateTestMonitor(t, activeID, "active.test", monitorAccountID, "198.51.100.212", "active")
+	factory.CreateTestMonitor(t, activeID, "reserve-review-active.test", monitorAccountID, "198.51.100.212", "active")
 	factory.CreateTestServerScore(t, serverID, activeID, "active", 20)
 	rtt := int32(25000)
 	for i := range 5 {
@@ -671,6 +673,12 @@ func TestReviewWithReserveRows(t *testing.T) {
 	factory.CreateTestServerScore(t, serverID, sameAccountID, "reserve", 0)
 	factory.CreateTestMonitor(t, freeReserveID, "free.test", monitorAccountID, "203.0.113.214", "active")
 	factory.CreateTestServerScore(t, serverID, freeReserveID, "reserve", 0)
+	// never seen by monitor-api: silent, so it starts no trial
+	factory.CreateTestMonitor(t, silentReserveID, "silent-reserve.test", monitorAccountID, "203.0.113.215", "active")
+	factory.CreateTestServerScore(t, serverID, silentReserveID, "reserve", 0)
+	if _, err := tdb.Exec(tdb.Context(), `UPDATE monitors SET last_seen = $1 WHERE id = $2`, now, freeReserveID); err != nil {
+		t.Fatalf("set last_seen: %v", err)
+	}
 
 	// The candidate has been one for longer than the trial; the inserts of
 	// the rows above are not trial starts of this test.
@@ -683,7 +691,8 @@ func TestReviewWithReserveRows(t *testing.T) {
 		t.Fatalf("clear status log: %v", err)
 	}
 
-	// Only the row without a violation may be offered to the pick.
+	// Only the row without a violation of a monitor that isn't silent may be
+	// offered to the pick.
 	var offered []int
 	pick := func(n int) int {
 		offered = append(offered, n)
@@ -703,6 +712,7 @@ func TestReviewWithReserveRows(t *testing.T) {
 		silentCandidate: ntpdb.ServerScoresStatusReserve,
 		sameAccountID:   ntpdb.ServerScoresStatusReserve,
 		freeReserveID:   ntpdb.ServerScoresStatusCandidate,
+		silentReserveID: ntpdb.ServerScoresStatusReserve,
 	})
 }
 
@@ -761,6 +771,10 @@ func TestReviewBlockedByNetworkDiversity(t *testing.T) {
 	factory.CreateTestServerScore(t, serverID, reserveID, "reserve", 0)
 	factory.CreateTestMonitor(t, freeCandidateID, "free-candidate.test", monitorAccountID, "198.18.0.40", "active")
 	factory.CreateTestServerScore(t, serverID, freeCandidateID, "candidate", 0)
+	// seen recently, so only the violation keeps the reserve row from a trial
+	if _, err := tdb.Exec(tdb.Context(), `UPDATE monitors SET last_seen = $1 WHERE id = $2`, now, reserveID); err != nil {
+		t.Fatalf("set last_seen: %v", err)
+	}
 
 	// The inserts of the rows above are not trial starts of this test.
 	if _, err := tdb.Exec(tdb.Context(), `DELETE FROM server_scores_status_log WHERE server_id = $1`, serverID); err != nil {

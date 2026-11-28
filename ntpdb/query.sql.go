@@ -106,26 +106,32 @@ SELECT m.id, m.id_token, m.tls_name, m.account_id, m.ip as monitor_ip,
     ss.constraint_violation_type,
     ss.constraint_violation_since,
     ss.last_constraint_check,
-    ss.pause_reason
+    ss.pause_reason,
+    (m.last_seen IS NULL
+      OR m.last_seen < NOW() - make_interval(secs => $1::float8))::boolean AS silent
   FROM server_scores ss
   INNER JOIN monitors m ON m.id = ss.monitor_id
+  INNER JOIN servers s ON s.id = ss.server_id
+    AND m.ip_version::text = s.ip_version::text
   LEFT JOIN log_scores ls ON (
     ls.server_id = ss.server_id
     AND ls.monitor_id = ss.monitor_id
-    AND ls.ts > NOW() - make_interval(secs => GREATEST($1::float8, $2::float8))
+    AND ls.ts > NOW() - make_interval(secs => GREATEST($2::float8, $3::float8))
     AND ls.ts > NOW() - CASE ss.status
-        WHEN 'candidate' THEN make_interval(secs => $1::float8)
-        ELSE make_interval(secs => $2::float8) END
+        WHEN 'candidate' THEN make_interval(secs => $2::float8)
+        ELSE make_interval(secs => $3::float8) END
   )
   LEFT JOIN accounts a ON (m.account_id = a.id)
-  WHERE ss.server_id = $3
+  WHERE ss.server_id = $4
     AND m.type = 'monitor'
   GROUP BY m.id, m.id_token, m.tls_name, m.account_id, m.ip, m.status, ss.status, ss.status_since, a.flags,
-           ss.constraint_violation_type, ss.constraint_violation_since, ss.last_constraint_check, ss.pause_reason
+           ss.constraint_violation_type, ss.constraint_violation_since, ss.last_constraint_check, ss.pause_reason,
+           m.last_seen
   ORDER BY (count(ls.id) > 0) DESC, healthy DESC, monitor_priority, avg_step DESC, avg_rtt
 `
 
 type GetMonitorPriorityParams struct {
+	SilentSeconds          float64 `json:"silent_seconds"`
 	CandidateWindowSeconds float64 `json:"candidate_window_seconds"`
 	SampleWindowSeconds    float64 `json:"sample_window_seconds"`
 	ServerID               int64   `json:"server_id"`
@@ -150,14 +156,24 @@ type GetMonitorPriorityRow struct {
 	ConstraintViolationSince pgtype.Timestamptz `json:"constraint_violation_since"`
 	LastConstraintCheck      pgtype.Timestamptz `json:"last_constraint_check"`
 	PauseReason              pgtype.Text        `json:"pause_reason"`
+	Silent                   bool               `json:"silent"`
 }
 
 // Starts from server_scores so rows without recent samples are returned too
 // (count 0, not healthy, sorted after every row with samples). Samples are
 // counted over candidate_window for candidates and sample_window for other
-// rows; the larger of the two bounds the join.
+// rows; the larger of the two bounds the join. Rows of a monitor with a
+// different IP version than the server are left out: GetServers never hands
+// them out, so the selector must not count or move them. silent is set for a
+// monitor that monitor-api hasn't heard from within silent_seconds (or ever),
+// by the database clock like last_seen itself.
 func (q *Queries) GetMonitorPriority(ctx context.Context, arg GetMonitorPriorityParams) ([]GetMonitorPriorityRow, error) {
-	rows, err := q.db.Query(ctx, getMonitorPriority, arg.CandidateWindowSeconds, arg.SampleWindowSeconds, arg.ServerID)
+	rows, err := q.db.Query(ctx, getMonitorPriority,
+		arg.SilentSeconds,
+		arg.CandidateWindowSeconds,
+		arg.SampleWindowSeconds,
+		arg.ServerID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +200,7 @@ func (q *Queries) GetMonitorPriority(ctx context.Context, arg GetMonitorPriority
 			&i.ConstraintViolationSince,
 			&i.LastConstraintCheck,
 			&i.PauseReason,
+			&i.Silent,
 		); err != nil {
 			return nil, err
 		}
@@ -199,6 +216,8 @@ const getMonitorServerStatusCounts = `-- name: GetMonitorServerStatusCounts :man
 SELECT m.id_token, m.tls_name, ss.status, count(*) AS servers
   FROM server_scores ss
   INNER JOIN monitors m ON m.id = ss.monitor_id
+  INNER JOIN servers s ON s.id = ss.server_id
+    AND m.ip_version::text = s.ip_version::text
   WHERE m.type = 'monitor'
   GROUP BY m.id, m.id_token, m.tls_name, ss.status
 `
@@ -816,6 +835,8 @@ WITH candidates AS (
     SELECT ss.monitor_id, count(*) AS candidates
       FROM server_scores ss
       INNER JOIN servers s ON s.id = ss.server_id
+      INNER JOIN monitors cm ON cm.id = ss.monitor_id
+        AND cm.ip_version::text = s.ip_version::text
       WHERE ss.status = 'candidate'
         AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
       GROUP BY ss.monitor_id
@@ -948,6 +969,8 @@ WITH monitor_rows AS (
     SELECT ss.server_id, ss.status
       FROM server_scores ss
       INNER JOIN monitors m ON m.id = ss.monitor_id
+      INNER JOIN servers ms ON ms.id = ss.server_id
+        AND m.ip_version::text = ms.ip_version::text
       WHERE m.type = 'monitor'
 ), per_server AS (
     SELECT s.id, s.ip_version::text AS ip_version,
@@ -981,7 +1004,9 @@ type GetSettingsServerLoadRow struct {
 }
 
 // Read-only queries for `monitor-api db settings`. Only regular monitors
-// (type 'monitor') and servers that aren't deleted are counted.
+// (type 'monitor') and servers that aren't deleted are counted, and
+// server_scores rows only where the monitor and server IP versions match,
+// like GetMonitorPriority.
 // Per IP version: servers, the candidates per server, and the servers with
 // at most bootstrap_limit active rows (the selector's bootstrap mode).
 func (q *Queries) GetSettingsServerLoad(ctx context.Context, bootstrapLimit int64) ([]GetSettingsServerLoadRow, error) {
@@ -1017,6 +1042,7 @@ SELECT s.ip_version::text AS ip_version, ss.status, count(*)::bigint AS rows
   FROM server_scores ss
   INNER JOIN servers s ON s.id = ss.server_id
   INNER JOIN monitors m ON m.id = ss.monitor_id
+    AND m.ip_version::text = s.ip_version::text
   WHERE m.type = 'monitor'
     AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
   GROUP BY s.ip_version, ss.status

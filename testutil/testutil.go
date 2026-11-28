@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,17 +197,29 @@ func (df *DataFactory) CreateTestMonitor(t *testing.T, id int64, tlsName string,
 
 // CreateTestMonitorWithType creates a test monitor with specified type
 func (df *DataFactory) CreateTestMonitorWithType(t *testing.T, id int64, tlsName string, accountID int64, ip string, status string, monitorType string) {
+	// A regular monitor gets the IP version of its address, like a
+	// registered one; the selector only sees rows where it matches the
+	// server's. Score monitors have none.
 	query := `
-		INSERT INTO monitors (id, tls_name, account_id, ip, status, type, config, created_on)
-		VALUES ($1, $2, $3, $4, $5, $6, '{}', NOW())
+		INSERT INTO monitors (id, tls_name, account_id, ip, ip_version, status, type, config, created_on)
+		VALUES ($1, $2, $3, $4, $7, $5, $6, '{}', NOW())
 		ON CONFLICT (id) DO UPDATE SET
 			tls_name = EXCLUDED.tls_name,
 			account_id = EXCLUDED.account_id,
 			ip = EXCLUDED.ip,
+			ip_version = EXCLUDED.ip_version,
 			status = EXCLUDED.status,
 			type = EXCLUDED.type
 	`
-	_, err := df.tdb.Exec(df.tdb.ctx, query, id, tlsName, accountID, ip, status, monitorType)
+	var ipVersion *string
+	if monitorType == "monitor" {
+		v := "v4"
+		if strings.Contains(ip, ":") {
+			v = "v6"
+		}
+		ipVersion = &v
+	}
+	_, err := df.tdb.Exec(df.tdb.ctx, query, id, tlsName, accountID, ip, status, monitorType, ipVersion)
 	if err != nil {
 		t.Fatalf("Failed to create test monitor: %v", err)
 	}

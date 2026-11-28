@@ -40,6 +40,10 @@ func withViolation(t constraintViolationType) trialOpt {
 	return func(em *evaluatedMonitor) { em.testingViolation = &constraintViolation{Type: t} }
 }
 
+func silent() trialOpt {
+	return func(em *evaluatedMonitor) { em.monitor.Silent = true }
+}
+
 func globally(s ntpdb.MonitorsStatus) trialOpt {
 	return func(em *evaluatedMonitor) { em.monitor.GlobalStatus = s }
 }
@@ -186,6 +190,30 @@ func TestApplyTrialRule(t *testing.T) {
 			started:  map[int64]string{503: reasonTrialStart},
 		},
 		{
+			name: "a silent monitor's reserve row starts no trial",
+			reserves: []evaluatedMonitor{
+				trialRow(500, res, silent()),
+				trialRow(501, res),
+			},
+			trialDue: true,
+			started:  map[int64]string{501: reasonTrialStart},
+		},
+		{
+			name:     "only silent reserve rows: no trial starts",
+			reserves: trialRows(500, 5, res, silent()),
+			trialDue: true,
+		},
+		{
+			// Silence only keeps a monitor out of new trials; a candidate
+			// leaves through trial_end like any other without samples.
+			name: "a silent monitor's candidate is not blocked",
+			candidates: []evaluatedMonitor{
+				trialRow(1, cand, onTrial(), silent(), withCount(0)),
+				trialRow(2, cand, silent(), withCount(0)),
+			},
+			toReserve: map[int64]string{2: reasonTrialEnd},
+		},
+		{
 			name:     "no eligible reserve row",
 			reserves: []evaluatedMonitor{trialRow(500, res, globally(ntpdb.MonitorsStatusPaused))},
 			trialDue: true,
@@ -303,6 +331,7 @@ func TestApplyTrialRuleRandomPick(t *testing.T) {
 	sl := &Selector{log: slog.Default()}
 	reserves := trialRows(500, 4, ntpdb.ServerScoresStatusReserve)
 	reserves[1].monitor.GlobalStatus = ntpdb.MonitorsStatusPaused // not eligible
+	reserves[2].monitor.Silent = true                             // not eligible
 
 	var asked []int
 	in := baseTrialInput(nil, reserves)
@@ -312,8 +341,8 @@ func TestApplyTrialRuleRandomPick(t *testing.T) {
 	}
 	changes := sl.applyTrialRule(context.Background(), in)
 
-	if len(asked) != 1 || asked[0] != 3 {
-		t.Errorf("pick asked with %v, want one call with the 3 eligible rows", asked)
+	if len(asked) != 1 || asked[0] != 2 {
+		t.Errorf("pick asked with %v, want one call with the 2 eligible rows", asked)
 	}
 	if len(changes) != 1 || changes[0].monitorID != 503 {
 		t.Errorf("changes = %+v, want the last eligible row 503 to start a trial", changes)

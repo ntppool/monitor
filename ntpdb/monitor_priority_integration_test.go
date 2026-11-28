@@ -144,7 +144,7 @@ func TestGetMonitorPriority_CandidateWindow(t *testing.T) {
 	factory.CreateTestAccount(t, accountID, "test@example.com")
 	factory.CreateTestServer(t, serverID, "192.0.2.80", "v4", nil)
 	for i, id := range []int64{candidateID, activeID, reserveID, veryOldCandi} {
-		factory.CreateTestMonitor(t, id, "window.test", accountID, fmt.Sprintf("192.0.2.%d", 90+i), "active")
+		factory.CreateTestMonitor(t, id, fmt.Sprintf("window-%d.test", i), accountID, fmt.Sprintf("192.0.2.%d", 90+i), "active")
 	}
 	factory.CreateTestServerScore(t, serverID, candidateID, "candidate", 0)
 	factory.CreateTestServerScore(t, serverID, activeID, "active", 20)
@@ -290,5 +290,77 @@ func setServerScoreStatus(t *testing.T, tdb *testutil.TestDB, serverID, monitorI
 	})
 	if err != nil {
 		t.Fatalf("UpdateServerScoreStatus(%d, %d, %s) error = %v", serverID, monitorID, status, err)
+	}
+}
+
+// Rows of a monitor with another IP version than the server never get work
+// (GetServers matches the versions), so GetMonitorPriority leaves them out.
+// silent is set for a monitor not seen within silent_seconds, or never.
+func TestGetMonitorPriority_IPVersionAndSilent(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	const (
+		accountID  = 95000
+		serverID   = 95001
+		recentID   = 95002 // v4, seen a minute ago
+		oldSeenID  = 95003 // v4, seen 8 days ago
+		neverID    = 95004 // v4, never seen
+		mismatchID = 95005 // v6 monitor on the v4 server
+	)
+
+	cleanupServerAccount(t, tdb, serverID, accountID)
+	defer cleanupServerAccount(t, tdb, serverID, accountID)
+
+	now := time.Now()
+
+	factory.CreateTestAccount(t, accountID, "test@example.com")
+	factory.CreateTestServer(t, serverID, "192.0.2.110", "v4", nil)
+	factory.CreateTestMonitor(t, recentID, "recent.test", accountID, "192.0.2.111", "active")
+	factory.CreateTestMonitor(t, oldSeenID, "old-seen.test", accountID, "192.0.2.112", "active")
+	factory.CreateTestMonitor(t, neverID, "never.test", accountID, "192.0.2.113", "active")
+	factory.CreateTestMonitor(t, mismatchID, "v6.test", accountID, "2001:db8::114", "active")
+	for _, id := range []int64{recentID, oldSeenID, neverID, mismatchID} {
+		factory.CreateTestServerScore(t, serverID, id, "reserve", 0)
+	}
+	for id, seen := range map[int64]time.Time{
+		recentID:   now.Add(-time.Minute),
+		oldSeenID:  now.Add(-8 * 24 * time.Hour),
+		mismatchID: now.Add(-time.Minute),
+	} {
+		if _, err := tdb.Exec(tdb.Context(), "UPDATE monitors SET last_seen = $1 WHERE id = $2", seen, id); err != nil {
+			t.Fatalf("set last_seen of %d: %v", id, err)
+		}
+	}
+
+	rows, err := tdb.Queries().GetMonitorPriority(tdb.Context(), ntpdb.GetMonitorPriorityParams{
+		ServerID:               serverID,
+		SampleWindowSeconds:    (24 * time.Hour).Seconds(),
+		CandidateWindowSeconds: (72 * time.Hour).Seconds(),
+		SilentSeconds:          (7 * 24 * time.Hour).Seconds(),
+	})
+	testutil.AssertNoError(t, err, "GetMonitorPriority")
+
+	want := map[int64]bool{
+		recentID:  false,
+		oldSeenID: true,
+		neverID:   true,
+	}
+	got := map[int64]bool{}
+	for _, r := range rows {
+		got[r.ID] = r.Silent
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %v, want %v (no row for the v6 monitor %d)", got, want, mismatchID)
+	}
+	for id, silent := range want {
+		g, ok := got[id]
+		if !ok {
+			t.Errorf("no row for monitor %d", id)
+			continue
+		}
+		testutil.AssertEqual(t, silent, g, "silent of monitor %d", id)
 	}
 }

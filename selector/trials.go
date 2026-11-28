@@ -15,6 +15,12 @@ import (
 // few reviews; it is a change-limit group of its own.
 const maxReserveMovesPerReview = 20
 
+// silentMonitorAfter is how long monitor-api can go without hearing from a
+// monitor (monitors.last_seen) before its reserve rows stop starting trials.
+// A trial of such a monitor would get no samples and only hold a slot for
+// candidate_window. Its other rows are left alone.
+const silentMonitorAfter = 7 * 24 * time.Hour
+
 // Reasons for the status changes of the trial rule.
 const (
 	reasonReserveBlocked = "reserve: blocked"
@@ -107,7 +113,7 @@ func trialBlocked(em evaluatedMonitor) bool {
 
 // eligibleForTrial reports whether a reserve row can start a trial.
 func eligibleForTrial(em evaluatedMonitor) bool {
-	return !hasViolation(em) && globallyLive(em)
+	return !hasViolation(em) && globallyLive(em) && !em.monitor.Silent
 }
 
 // applyTrialRule moves candidates to reserve and starts trials. Only
@@ -119,7 +125,7 @@ func eligibleForTrial(em evaluatedMonitor) bool {
 //  2. a candidate past its trial with fewer than minCount samples
 //  3. candidates past their trial beyond the pool, last ranked first
 //  4. when no trial started within trial_every, one random reserve row
-//     becomes a candidate
+//     becomes a candidate; not one of a silent monitor
 //
 // Rules 1-3 share maxReserveMovesPerReview.
 func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusChange {

@@ -1,5 +1,11 @@
 # NTP Pool Monitor Changes
 
+## Unreleased
+
+### Selector
+- Fix: the selector leaves out `server_scores` rows where the monitor's IP version differs from the server's. `GetServers` never gave such rows work, but the selector counted them toward a server's testing and candidate totals and could pick one for a trial, which then held a trial slot for `candidate_window`. The per-monitor gauge and `monitor-api db settings` leave them out too. Api migration 060 deletes the existing rows.
+- A monitor that `monitor-api` hasn't heard from in 7 days (`monitors.last_seen`), or ever, starts no trials. Its rows are otherwise unchanged: a candidate of such a monitor leaves at the end of its trial through `trial_end`, like any candidate without samples.
+
 ## v4.3.0
 
 ### Upgrade notes

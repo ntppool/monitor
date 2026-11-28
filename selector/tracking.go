@@ -202,6 +202,7 @@ func convertMonitorPriorityToCandidate(row ntpdb.GetMonitorPriorityRow) monitorC
 		// Rows without samples in the sample window have count 0
 		HasMetrics:   row.Count > 0,
 		ServerStatus: row.Status,
+		Silent:       row.Silent,
 	}
 	if row.StatusSince.Valid {
 		candidate.StatusSince = row.StatusSince.Time

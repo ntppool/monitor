@@ -195,12 +195,17 @@ status log and the sample counts, never health:
    ranked first, reason `trial_end`.
 4. When no trial started within `trial_every` (default 12h), one random
    `reserve` row without a violation, of a globally active or testing
-   monitor, becomes a candidate, reason `trial_start`. A trial start is a
+   monitor that `monitor-api` heard from in the last 7 days
+   (`monitors.last_seen`; never counts as silent), becomes a candidate,
+   reason `trial_start`. A trial start is a
    status log row `insert` as candidate or `update` from `reserve` to
    candidate; a testing row demoted to candidate isn't one, and neither is
    the row a scorer inserts for itself.
 
 Rules 1-3 move at most 20 candidates per review (`maxReserveMovesPerReview`).
+The selector doesn't see rows where the monitor's IP version differs from
+the server's (`GetServers` never hands them out), so they are neither
+counted nor moved.
 A server with many candidates past their trial is brought down to the pool
 over several reviews. Rows with a status this version doesn't know are
 skipped.

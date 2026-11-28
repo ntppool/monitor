@@ -20,7 +20,11 @@ type Querier interface {
 	// Starts from server_scores so rows without recent samples are returned too
 	// (count 0, not healthy, sorted after every row with samples). Samples are
 	// counted over candidate_window for candidates and sample_window for other
-	// rows; the larger of the two bounds the join.
+	// rows; the larger of the two bounds the join. Rows of a monitor with a
+	// different IP version than the server are left out: GetServers never hands
+	// them out, so the selector must not count or move them. silent is set for a
+	// monitor that monitor-api hasn't heard from within silent_seconds (or ever),
+	// by the database clock like last_seen itself.
 	GetMonitorPriority(ctx context.Context, arg GetMonitorPriorityParams) ([]GetMonitorPriorityRow, error)
 	GetMonitorServerStatusCounts(ctx context.Context) ([]GetMonitorServerStatusCountsRow, error)
 	GetMonitorTLSNameIP(ctx context.Context, arg GetMonitorTLSNameIPParams) (GetMonitorTLSNameIPRow, error)
@@ -52,7 +56,9 @@ type Querier interface {
 	// with at least budget promotions.
 	GetSettingsPromotions(ctx context.Context, arg GetSettingsPromotionsParams) ([]GetSettingsPromotionsRow, error)
 	// Read-only queries for `monitor-api db settings`. Only regular monitors
-	// (type 'monitor') and servers that aren't deleted are counted.
+	// (type 'monitor') and servers that aren't deleted are counted, and
+	// server_scores rows only where the monitor and server IP versions match,
+	// like GetMonitorPriority.
 	// Per IP version: servers, the candidates per server, and the servers with
 	// at most bootstrap_limit active rows (the selector's bootstrap mode).
 	GetSettingsServerLoad(ctx context.Context, bootstrapLimit int64) ([]GetSettingsServerLoadRow, error)

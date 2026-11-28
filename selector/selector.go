@@ -371,6 +371,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		ServerID:               serverID,
 		SampleWindowSeconds:    settings.SampleWindow.Duration.Seconds(),
 		CandidateWindowSeconds: settings.CandidateWindow.Duration.Seconds(),
+		SilentSeconds:          silentMonitorAfter.Seconds(),
 	})
 	if err != nil {
 		return reviewOutcome{}, fmt.Errorf("failed to get monitor priority: %w", err)

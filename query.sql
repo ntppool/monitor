@@ -216,7 +216,11 @@ GROUP BY ip_version;
 -- Starts from server_scores so rows without recent samples are returned too
 -- (count 0, not healthy, sorted after every row with samples). Samples are
 -- counted over candidate_window for candidates and sample_window for other
--- rows; the larger of the two bounds the join.
+-- rows; the larger of the two bounds the join. Rows of a monitor with a
+-- different IP version than the server are left out: GetServers never hands
+-- them out, so the selector must not count or move them. silent is set for a
+-- monitor that monitor-api hasn't heard from within silent_seconds (or ever),
+-- by the database clock like last_seen itself.
 SELECT m.id, m.id_token, m.tls_name, m.account_id, m.ip as monitor_ip,
     -- rtt is NULL for timeouts and implausible values, so the average is
     -- NULL when a monitor has no rtt samples at all for the server
@@ -231,9 +235,13 @@ SELECT m.id, m.id_token, m.tls_name, m.account_id, m.ip as monitor_ip,
     ss.constraint_violation_type,
     ss.constraint_violation_since,
     ss.last_constraint_check,
-    ss.pause_reason
+    ss.pause_reason,
+    (m.last_seen IS NULL
+      OR m.last_seen < NOW() - make_interval(secs => sqlc.arg('silent_seconds')::float8))::boolean AS silent
   FROM server_scores ss
   INNER JOIN monitors m ON m.id = ss.monitor_id
+  INNER JOIN servers s ON s.id = ss.server_id
+    AND m.ip_version::text = s.ip_version::text
   LEFT JOIN log_scores ls ON (
     ls.server_id = ss.server_id
     AND ls.monitor_id = ss.monitor_id
@@ -246,7 +254,8 @@ SELECT m.id, m.id_token, m.tls_name, m.account_id, m.ip as monitor_ip,
   WHERE ss.server_id = sqlc.arg('server_id')
     AND m.type = 'monitor'
   GROUP BY m.id, m.id_token, m.tls_name, m.account_id, m.ip, m.status, ss.status, ss.status_since, a.flags,
-           ss.constraint_violation_type, ss.constraint_violation_since, ss.last_constraint_check, ss.pause_reason
+           ss.constraint_violation_type, ss.constraint_violation_since, ss.last_constraint_check, ss.pause_reason,
+           m.last_seen
   ORDER BY (count(ls.id) > 0) DESC, healthy DESC, monitor_priority, avg_step DESC, avg_rtt;
 
 -- name: GetTrialStartedSince :one
@@ -302,6 +311,8 @@ UPDATE servers_monitor_review
 SELECT m.id_token, m.tls_name, ss.status, count(*) AS servers
   FROM server_scores ss
   INNER JOIN monitors m ON m.id = ss.monitor_id
+  INNER JOIN servers s ON s.id = ss.server_id
+    AND m.ip_version::text = s.ip_version::text
   WHERE m.type = 'monitor'
   GROUP BY m.id, m.id_token, m.tls_name, ss.status;
 
@@ -340,7 +351,9 @@ DELETE FROM server_scores
 WHERE server_id = $1 AND monitor_id = $2;
 
 -- Read-only queries for `monitor-api db settings`. Only regular monitors
--- (type 'monitor') and servers that aren't deleted are counted.
+-- (type 'monitor') and servers that aren't deleted are counted, and
+-- server_scores rows only where the monitor and server IP versions match,
+-- like GetMonitorPriority.
 
 -- name: GetSettingsServerLoad :many
 -- Per IP version: servers, the candidates per server, and the servers with
@@ -349,6 +362,8 @@ WITH monitor_rows AS (
     SELECT ss.server_id, ss.status
       FROM server_scores ss
       INNER JOIN monitors m ON m.id = ss.monitor_id
+      INNER JOIN servers ms ON ms.id = ss.server_id
+        AND m.ip_version::text = ms.ip_version::text
       WHERE m.type = 'monitor'
 ), per_server AS (
     SELECT s.id, s.ip_version::text AS ip_version,
@@ -376,6 +391,7 @@ SELECT s.ip_version::text AS ip_version, ss.status, count(*)::bigint AS rows
   FROM server_scores ss
   INNER JOIN servers s ON s.id = ss.server_id
   INNER JOIN monitors m ON m.id = ss.monitor_id
+    AND m.ip_version::text = s.ip_version::text
   WHERE m.type = 'monitor'
     AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
   GROUP BY s.ip_version, ss.status
@@ -388,6 +404,8 @@ WITH candidates AS (
     SELECT ss.monitor_id, count(*) AS candidates
       FROM server_scores ss
       INNER JOIN servers s ON s.id = ss.server_id
+      INNER JOIN monitors cm ON cm.id = ss.monitor_id
+        AND cm.ip_version::text = s.ip_version::text
       WHERE ss.status = 'candidate'
         AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
       GROUP BY ss.monitor_id
