@@ -116,7 +116,8 @@ func eligibleForTrial(em evaluatedMonitor) bool {
 // its pool.
 //
 //  1. a candidate that is blocked (global status, changeable violation)
-//  2. a candidate past its trial with fewer than minCount samples
+//  2. a candidate past its trial with fewer than minCount samples, last
+//     ranked first
 //  3. candidates past their trial beyond the pool, last ranked first
 //  4. when no trial started within trial_every, one random reserve row
 //     becomes a candidate; not one of a silent monitor
@@ -147,18 +148,29 @@ func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusC
 		}
 	}
 
-	// Rule 2, and the candidates past their trial that stay for rule 3. A
-	// row left to the pause logic is neither moved nor counted in the pool.
+	// A row left to the pause logic is neither moved by rules 2-3 nor
+	// counted in the pool.
+	judged := func(em evaluatedMonitor) bool {
+		return !moved[em.monitor.ID] && in.pastTrial(em) && !leftToPause(em)
+	}
+
+	// Rule 2, last ranked first: when more rows have too few samples than
+	// the cap allows, the better ranked ones wait for a later review, and
+	// meanwhile get the probes the rows moved now leave over.
+	for i := len(in.candidates) - 1; i >= 0 && room(); i-- {
+		if em := in.candidates[i]; judged(em) && em.monitor.Count < in.minCount {
+			move(em, reasonTrialEnd)
+		}
+	}
+
+	// The candidates past their trial that stay, best first, for rule 3. A
+	// row with too few samples the cap left is not among them, but rule 3
+	// moves nothing then: the cap is used up.
 	var kept []evaluatedMonitor
 	for _, em := range in.candidates {
-		if moved[em.monitor.ID] || !in.pastTrial(em) || leftToPause(em) {
-			continue
+		if judged(em) && em.monitor.Count >= in.minCount {
+			kept = append(kept, em)
 		}
-		if em.monitor.Count < in.minCount && room() {
-			move(em, reasonTrialEnd)
-			continue
-		}
-		kept = append(kept, em)
 	}
 
 	// Rule 3

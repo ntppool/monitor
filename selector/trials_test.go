@@ -327,6 +327,25 @@ func TestApplyTrialRuleMoveCap(t *testing.T) {
 	}
 }
 
+func TestApplyTrialRuleTooFewSamplesWorstFirst(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	// 30 candidates past their trial with too few samples, more than the
+	// cap: rule 2 moves the 20 ranked last and leaves the 10 ranked first
+	// for a later review.
+	in := baseTrialInput(trialRows(1, 30, ntpdb.ServerScoresStatusCandidate, withCount(5)), nil)
+
+	changes := sl.applyTrialRule(context.Background(), in)
+
+	got := make(map[int64]string)
+	for _, c := range changes {
+		got[c.monitorID] = c.reason
+	}
+	if want := idsWithReason(11, 30, reasonTrialEnd); !maps.Equal(got, want) {
+		t.Errorf("moved %v, want %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+	}
+}
+
 func TestApplyTrialRuleRandomPick(t *testing.T) {
 	sl := &Selector{log: slog.Default()}
 	reserves := trialRows(500, 4, ntpdb.ServerScoresStatusReserve)

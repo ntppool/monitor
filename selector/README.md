@@ -190,7 +190,9 @@ status log and the sample counts, never health:
    does, for candidate and reserve rows alike. A candidate with an unchangeable violation (same
    account, same subnet) is left to the pause logic.
 2. A candidate past its trial with fewer samples than the
-   `candidate → testing` threshold goes to `reserve`, reason `trial_end`.
+   `candidate → testing` threshold goes to `reserve`, reason `trial_end`,
+   last ranked first: when the cap stops it, the better ranked rows wait
+   for a later review and get the probes the moved rows leave over.
 3. Candidates past their trial beyond `candidate_pool` go to `reserve`, last
    ranked first, reason `trial_end`.
 4. When no trial started within `trial_every` (default 12h), one random
