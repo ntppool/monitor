@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
-	shared "go.ntppool.org/common/monitorsettings"
+	shared "go.ntppool.org/common/config/monitorsettings"
 )
 
 // Querier is the minimum DB surface the Watcher needs. Both ntpdb.Queries

@@ -196,8 +196,14 @@ WHERE ss.monitor_id = sqlc.arg('monitor_id')
               AND ss.queue_ts < NOW() - make_interval(secs => sqlc.arg('interval_seconds')))
           OR (ss.score_raw > -90 AND ss.status = 'testing'
               AND ss.queue_ts < NOW() - make_interval(secs => sqlc.arg('interval_seconds_testing')))
+          -- a candidate row created within new_candidate_window is
+          -- probed at the testing interval, so the selector can compare
+          -- a new server's (or new monitor's) candidates within hours
           OR (ss.status = 'candidate'
-              AND ss.queue_ts < NOW() - make_interval(secs => sqlc.arg('interval_seconds_candidate')))
+              AND ss.queue_ts < NOW() - make_interval(secs => CASE
+                  WHEN ss.created_on > NOW() - make_interval(secs => sqlc.arg('new_candidate_seconds')::float8)
+                  THEN sqlc.arg('interval_seconds_testing')::float8
+                  ELSE sqlc.arg('interval_seconds_candidate')::float8 END))
           OR (ss.status IN ('active', 'testing') AND ss.score_raw <= -90
               AND ss.queue_ts < NOW() - INTERVAL '120 minutes'))
     AND (s.score_ts IS NULL OR

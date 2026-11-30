@@ -1,5 +1,13 @@
 # NTP Pool Monitor Changes
 
+## Unreleased
+
+### Upgrade notes
+- Run api migration 066 with this release. It adds `new_candidate_window` (24h) to `system_settings("monitors")`; without it `monitor-api` uses the default and its settings check warns that the key is missing. A `monitor-api` from before this release reports the key as unknown until it is upgraded.
+
+### Server
+- Candidates on a `server_scores` row created within `new_candidate_window` (setting, default 24h, minimum 1h) are handed out every `interval_testing` instead of every `interval_candidate`. A new or restored server's candidates and a new monitor's first candidates reach the samples the selector needs within hours, so it can replace testing monitors that bootstrap picked from one unrepresentative first sample before they become active. Before, a candidate needed about 32h, and by then the first picks were active and replaced at most one a day. Trials of reserve rows keep `interval_candidate`. `queue_handout_interval_seconds` for candidates includes these shorter intervals.
+
 ## v4.3.1
 
 ### Selector

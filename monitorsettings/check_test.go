@@ -5,16 +5,17 @@ import (
 	"strings"
 	"testing"
 
-	shared "go.ntppool.org/common/monitorsettings"
+	shared "go.ntppool.org/common/config/monitorsettings"
 )
 
-// The production setting after migration 057, with every key set.
+// The production setting after api migration 066, with every key set.
 const validSettings = `{
 	"interval_active": "9m", "interval_testing": "25m", "interval_all": "60s",
 	"batch_size": 60, "interval_candidate": "4h", "sample_window": "24h",
 	"promotion_window": "24h", "health_promotions": 3, "review_every": "2h",
 	"review_after_change": "4h", "review_bootstrap": "1h",
 	"candidate_pool": 30, "trial_every": "12h", "candidate_window": "72h",
+	"new_candidate_window": "24h",
 	"new_monitor_servers": 100, "allow_leap_announcements": false
 }`
 

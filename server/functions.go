@@ -195,6 +195,7 @@ func (srv *Server) GetServers(ctx context.Context, monID string) (*ServerListRes
 		IpVersion:                ntpdb.ServersIpVersion(monitor.IpVersion.MonitorsIpVersion.String()),
 		IntervalSeconds:          interval.Seconds(),
 		IntervalSecondsTesting:   settings.IntervalTesting.Seconds(),
+		NewCandidateSeconds:      settings.NewCandidateWindow.Seconds(),
 		IntervalSecondsCandidate: settings.IntervalCandidate.Seconds(),
 		IntervalSecondsAll:       settings.IntervalAll.Seconds(),
 		Limit:                    settings.BatchSize,

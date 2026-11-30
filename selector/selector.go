@@ -10,11 +10,11 @@ import (
 	"github.com/cenkalti/backoff/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	shared "go.ntppool.org/common/config/monitorsettings"
 	"go.ntppool.org/common/database"
 	"go.ntppool.org/common/database/pgdb"
 	"go.ntppool.org/common/logger"
 	"go.ntppool.org/common/metricsserver"
-	shared "go.ntppool.org/common/monitorsettings"
 	"go.ntppool.org/common/version"
 	"go.ntppool.org/monitor/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"

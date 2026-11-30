@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	shared "go.ntppool.org/common/monitorsettings"
+	shared "go.ntppool.org/common/config/monitorsettings"
 )
 
 // Severity says whether a Finding is an error or a warning.

@@ -722,15 +722,21 @@ WHERE ss.monitor_id = $1
               AND ss.queue_ts < NOW() - make_interval(secs => $3))
           OR (ss.score_raw > -90 AND ss.status = 'testing'
               AND ss.queue_ts < NOW() - make_interval(secs => $4))
+          -- a candidate row created within new_candidate_window is
+          -- probed at the testing interval, so the selector can compare
+          -- a new server's (or new monitor's) candidates within hours
           OR (ss.status = 'candidate'
-              AND ss.queue_ts < NOW() - make_interval(secs => $5))
+              AND ss.queue_ts < NOW() - make_interval(secs => CASE
+                  WHEN ss.created_on > NOW() - make_interval(secs => $5::float8)
+                  THEN $4::float8
+                  ELSE $6::float8 END))
           OR (ss.status IN ('active', 'testing') AND ss.score_raw <= -90
               AND ss.queue_ts < NOW() - INTERVAL '120 minutes'))
     AND (s.score_ts IS NULL OR
-        (s.score_ts < NOW() - make_interval(secs => $6)))
+        (s.score_ts < NOW() - make_interval(secs => $7)))
     AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
 ORDER BY ss.queue_ts
-LIMIT $8 OFFSET $7
+LIMIT $9 OFFSET $8
 `
 
 type GetServersParams struct {
@@ -738,6 +744,7 @@ type GetServersParams struct {
 	IpVersion                ServersIpVersion `json:"ip_version"`
 	IntervalSeconds          float64          `json:"interval_seconds"`
 	IntervalSecondsTesting   float64          `json:"interval_seconds_testing"`
+	NewCandidateSeconds      float64          `json:"new_candidate_seconds"`
 	IntervalSecondsCandidate float64          `json:"interval_seconds_candidate"`
 	IntervalSecondsAll       float64          `json:"interval_seconds_all"`
 	Offset                   int32            `json:"offset"`
@@ -757,6 +764,7 @@ func (q *Queries) GetServers(ctx context.Context, arg GetServersParams) ([]GetSe
 		arg.IpVersion,
 		arg.IntervalSeconds,
 		arg.IntervalSecondsTesting,
+		arg.NewCandidateSeconds,
 		arg.IntervalSecondsCandidate,
 		arg.IntervalSecondsAll,
 		arg.Offset,

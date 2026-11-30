@@ -148,6 +148,15 @@ and 9 for candidate → testing.
   `candidate_window`: at 4h over 72h that is 18 possible samples,
   `ceil(0.80 × 18)` is 15, so the threshold stays at the floor of 9.
 
+  A candidate row created within `new_candidate_window` (default 24h) is
+  handed out every `interval_testing` instead. That covers a new or
+  restored server's candidates and a new monitor's first candidates, not
+  trials of reserve rows. Such a candidate reaches 9 samples in about 4h
+  instead of about 32h, while a new server is still in bootstrap mode
+  (promotions not limited), so Rule 5 can replace the testing monitors
+  bootstrap picked from one sample before they have the samples to become
+  active.
+
 Resulting thresholds at various `interval_testing` values, with the
 default 24h `sample_window`:
 

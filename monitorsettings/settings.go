@@ -1,14 +1,14 @@
 // Package monitorsettings provides the live MonitorSettings shared between
 // the monitor-api server and the selector, including derived sample-count
 // thresholds used by the selector's promotion rules. The payload, its
-// defaults and minimums are in go.ntppool.org/common/monitorsettings.
+// defaults and minimums are in go.ntppool.org/common/config/monitorsettings.
 package monitorsettings
 
 import (
 	"math"
 	"time"
 
-	shared "go.ntppool.org/common/monitorsettings"
+	shared "go.ntppool.org/common/config/monitorsettings"
 )
 
 // MonitorSettings is the JSON payload stored under system_settings(key="monitors").

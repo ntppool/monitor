@@ -32,7 +32,7 @@ the same report as JSON. The database config is read from `--config`
 monitor-api db -c database.yaml settings
 ```
 
-The keys, defaults and minimums are in `go.ntppool.org/common/monitorsettings`,
+The keys, defaults and minimums are in `go.ntppool.org/common/config/monitorsettings`,
 shared with the api.
 
 ## Prometheus Metrics

@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	shared "go.ntppool.org/common/monitorsettings"
+	shared "go.ntppool.org/common/config/monitorsettings"
 )
 
 type fakeQuerier struct {
