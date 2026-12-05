@@ -98,6 +98,20 @@ func (sl *Selector) checkNetworkConstraint(
 	return nil
 }
 
+// diversityPrefix returns the diversity network of addr: its /20 (IPv4) or
+// /44 (IPv6).
+func diversityPrefix(addr netip.Addr) (netip.Prefix, error) {
+	bits := diversitySubnetV6
+	if addr.Is4() {
+		bits = diversitySubnetV4
+	}
+	prefix, err := addr.Prefix(bits)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("invalid prefix length %d: %w", bits, err)
+	}
+	return prefix, nil
+}
+
 // checkNetworkDiversityConstraint verifies that we don't have multiple monitors
 // in the same /44 (IPv6) or /20 (IPv4) network for active and testing states
 func (sl *Selector) checkNetworkDiversityConstraint(
@@ -115,18 +129,10 @@ func (sl *Selector) checkNetworkDiversityConstraint(
 		return fmt.Errorf("invalid monitor IP: %w", err)
 	}
 
-	// Determine diversity prefix length
-	var diversityPrefixLen int
-	if candidateAddr.Is4() {
-		diversityPrefixLen = diversitySubnetV4
-	} else {
-		diversityPrefixLen = diversitySubnetV6
-	}
-
 	// Get candidate's diversity network
-	candidatePrefix, err := candidateAddr.Prefix(diversityPrefixLen)
+	candidatePrefix, err := diversityPrefix(candidateAddr)
 	if err != nil {
-		return fmt.Errorf("invalid prefix length %d: %w", diversityPrefixLen, err)
+		return err
 	}
 
 	// Check against existing monitors
@@ -168,7 +174,7 @@ func (sl *Selector) checkNetworkDiversityConstraint(
 				(targetState == ntpdb.ServerScoresStatusActive && (existingStatus == ntpdb.ServerScoresStatusActive || existingStatus == ntpdb.ServerScoresStatusTesting)) ||
 				(targetState == ntpdb.ServerScoresStatusTesting && existingStatus == ntpdb.ServerScoresStatusTesting) {
 				return fmt.Errorf("monitor would conflict with existing %s monitor in same /%d network (%s)",
-					existingStatus, diversityPrefixLen, candidatePrefix.String())
+					existingStatus, candidatePrefix.Bits(), candidatePrefix.String())
 			}
 		}
 	}

@@ -14,7 +14,7 @@ tracks agent status over MQTT.
   and `new_monitor_servers`), and why a stored value isn't used
 - the derived values: the samples a candidate and a testing monitor can
   get against the count they need, the trials running at once per
-  server, and the candidates a new server starts with
+  server, and the candidate target per server
 - the checks: errors and warnings
 - the load per IP version: servers and monitors, rows per status,
   candidates per server, trials started in the last 24h against the

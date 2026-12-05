@@ -4,8 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"time"
 
+	shared "go.ntppool.org/common/config/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"
 )
 
@@ -24,10 +26,28 @@ const (
 
 // trialInput is what the trial rule needs to know about one server.
 type trialInput struct {
+	serverID int64
 	// candidates and reserves are the rows of the server in those statuses
 	// that no earlier rule of this review changed, candidates ranked best
 	// first.
 	candidates, reserves []evaluatedMonitor
+	// live are the rows that are active or testing once the changes of the
+	// earlier rules are made.
+	live []evaluatedMonitor
+	// demoted are the rows that an earlier rule of this review moved to
+	// candidate (rule 1 blocking, rule 2.5 excess testing monitors). They
+	// aren't in candidates, so they don't count toward the shortfall, but
+	// they hold their network and account on the server and count in the
+	// spread caps.
+	demoted []evaluatedMonitor
+	// target is the number of candidates a server should have: the pool
+	// plus the trials running at once.
+	target int
+	// accountLimits are the per-server limits of the server's accounts.
+	accountLimits map[int64]*accountLimit
+	// nearness maps the monitor ID of a reserve row to how near the monitor
+	// is to the server: 2 same country, 1 same continent, 0 neither.
+	nearness map[int64]int32
 	// trialStartedRecently is set when a trial started within trial_every.
 	trialStartedRecently bool
 	now                  time.Time
@@ -45,7 +65,7 @@ type trialInput struct {
 // trialInputFor builds the trial rule's input from the rows of a review,
 // leaving out the rows changed by the selection rules: a candidate changed
 // there is neither moved to reserve nor counted in the pool.
-func (sl *Selector) trialInputFor(evaluatedMonitors []evaluatedMonitor, changes []statusChange, trialStartedRecently bool) trialInput {
+func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedMonitor, changes []statusChange, trialStartedRecently bool, accountLimits map[int64]*accountLimit, nearness map[int64]int32) trialInput {
 	var candidates, reserves []evaluatedMonitor
 	for _, em := range withoutChanged(evaluatedMonitors, changes) {
 		switch em.monitor.ServerStatus {
@@ -55,10 +75,31 @@ func (sl *Selector) trialInputFor(evaluatedMonitors []evaluatedMonitor, changes 
 			reserves = append(reserves, em)
 		}
 	}
+
+	// live and demoted by the status of each row once the changes are made;
+	// a row that isn't a candidate now but is after the changes was moved.
+	statusOf := statusAfter(changes)
+	var live, demoted []evaluatedMonitor
+	for _, em := range evaluatedMonitors {
+		status := statusOf(em)
+		switch {
+		case inService(status):
+			live = append(live, em)
+		case status == ntpdb.ServerScoresStatusCandidate && em.monitor.ServerStatus != ntpdb.ServerScoresStatusCandidate:
+			demoted = append(demoted, em)
+		}
+	}
+
 	settings := sl.currentSettings()
 	return trialInput{
+		serverID:             serverID,
 		candidates:           candidates,
 		reserves:             reserves,
+		live:                 live,
+		demoted:              demoted,
+		target:               shared.NewServerCandidates(settings.CandidatePool, settings.TrialEvery.Duration, settings.CandidateWindow.Duration),
+		accountLimits:        accountLimits,
+		nearness:             nearness,
 		trialStartedRecently: trialStartedRecently,
 		now:                  time.Now(),
 		pick:                 sl.pickReserve,
@@ -119,10 +160,15 @@ func eligibleForTrial(em evaluatedMonitor) bool {
 //  2. a candidate past its trial with fewer than minCount samples, last
 //     ranked first
 //  3. candidates past their trial beyond the pool, last ranked first
-//  4. when no trial started within trial_every, one random reserve row
-//     becomes a candidate; not one of a silent monitor
+//  4. a server short of its target by backfillMinShort candidates or more
+//     (counted after rules 1-3) gets a batch of reserve rows as candidates
+//     (pickBatch): a third at random, the rest nearby, and spread over
+//     networks and accounts. The batch isn't held back by trial_every.
+//     Otherwise, when no trial started within trial_every, one random
+//     reserve row becomes a candidate. Never a row of a silent monitor.
 //
-// Rules 1-3 share maxReserveMovesPerReview.
+// Rules 1-3 share maxReserveMovesPerReview. A batch is a change group of
+// its own.
 func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusChange {
 	var changes []statusChange
 	moved := make(map[int64]bool)
@@ -178,27 +224,68 @@ func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusC
 		move(kept[i], reasonTrialEnd)
 	}
 
-	// Rule 4
-	if !in.trialStartedRecently {
-		var eligible []evaluatedMonitor
-		for _, em := range in.reserves {
-			if eligibleForTrial(em) {
-				eligible = append(eligible, em)
-			}
+	// The candidates that stay: held are all of them, which count in the
+	// spread caps; remaining leaves out the rows left to the pause logic,
+	// for the shortfall. A row left to pause keeps its network and account
+	// until it is paused.
+	var held, remaining []evaluatedMonitor
+	for _, em := range in.candidates {
+		if moved[em.monitor.ID] {
+			continue
 		}
-		if len(eligible) > 0 {
-			pick := in.pick
-			if pick == nil {
-				pick = rand.IntN
-			}
-			em := eligible[pick(len(eligible))]
+		held = append(held, em)
+		if !leftToPause(em) {
+			remaining = append(remaining, em)
+		}
+	}
+
+	var eligible []evaluatedMonitor
+	for _, em := range in.reserves {
+		if eligibleForTrial(em) {
+			eligible = append(eligible, em)
+		}
+	}
+	pick := in.pick
+	if pick == nil {
+		pick = rand.IntN
+	}
+
+	// Rule 4
+	if short := in.target - len(remaining); short >= backfillMinShort {
+		caps := newSpreadCaps(slices.Concat(in.live, in.demoted, held), in.accountLimits)
+		batch := pickBatch(short, eligible, caps, in.nearness, pick)
+		var kinds [pickOther + 1]int
+		for _, p := range batch.picks {
+			kinds[p.kind]++
 			changes = append(changes, statusChange{
-				monitorID:  em.monitor.ID,
+				monitorID:  p.em.monitor.ID,
 				fromStatus: ntpdb.ServerScoresStatusReserve,
 				toStatus:   ntpdb.ServerScoresStatusCandidate,
-				reason:     reasonTrialStart,
+				reason:     p.kind.reason(),
 			})
 		}
+		if len(batch.picks) > 0 {
+			sl.log.InfoContext(ctx, "trial rule: backfill",
+				slog.Int64("server_id", in.serverID),
+				slog.Int("target", in.target),
+				slog.Int("candidates", len(remaining)),
+				slog.Int("short", short),
+				slog.Int("eligible", len(eligible)),
+				slog.Int("random", kinds[pickRandom]),
+				slog.Int("country", kinds[pickCountry]),
+				slog.Int("continent", kinds[pickContinent]),
+				slog.Int("other", kinds[pickOther]),
+				slog.Int("skipped_network", batch.skippedNetwork),
+				slog.Int("skipped_account", batch.skippedAccount))
+		}
+	} else if !in.trialStartedRecently && len(eligible) > 0 {
+		em := eligible[pick(len(eligible))]
+		changes = append(changes, statusChange{
+			monitorID:  em.monitor.ID,
+			fromStatus: ntpdb.ServerScoresStatusReserve,
+			toStatus:   ntpdb.ServerScoresStatusCandidate,
+			reason:     reasonTrialStart,
+		})
 	}
 
 	if len(changes) > 0 {

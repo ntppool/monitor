@@ -277,7 +277,7 @@ func printSettingsReport(out io.Writer, r settingsReport) error {
 	fmt.Fprintf(&b, "  testing to active: at most %d samples in sample_window %s at interval_testing %s, %d needed\n",
 		d.TestingMaxSamples, shared.FormatDuration(s.SampleWindow.Duration), shared.FormatDuration(s.IntervalTesting.Duration), d.TestingRequired)
 	fmt.Fprintf(&b, "  trials at once per server: %d (candidate_window / trial_every)\n", d.TrialsAtOnce)
-	fmt.Fprintf(&b, "  new-server candidates: %d (candidate_pool %d + %d)\n", d.NewServerCandidates, s.CandidatePool, d.TrialsAtOnce)
+	fmt.Fprintf(&b, "  candidate target per server: %d (candidate_pool %d + %d)\n", d.NewServerCandidates, s.CandidatePool, d.TrialsAtOnce)
 
 	fmt.Fprintln(&b, "\nChecks")
 	if len(r.Findings) == 0 {

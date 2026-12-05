@@ -204,13 +204,38 @@ status log and the sample counts, never health:
    for a later review and get the probes the moved rows leave over.
 3. Candidates past their trial beyond `candidate_pool` go to `reserve`, last
    ranked first, reason `trial_end`.
-4. When no trial started within `trial_every` (default 12h), one random
-   `reserve` row without a violation, of a globally active or testing
+4. A server that is `backfillMinShort` (5) or more candidates short of its
+   target gets a batch of reserve rows as candidates. The target is the pool
+   plus the trials running at once (`candidate_pool` +
+   `candidate_window / trial_every`, 36 by default); the candidates counted
+   are those left after rules 1-3, without the rows left to the pause logic.
+   The batch is up to `short` rows, from the same eligible rows as the
+   single pick below (`eligibleForTrial`), and it isn't held back by
+   `trial_every`. A third of it, rounded up, is random from anywhere
+   (reason `backfill: random`); the rest is nearby (reason
+   `backfill: nearby`): monitors in a country zone the server is in, then
+   on a continent the server has a country zone on, then any row, random
+   within each group. A monitor's country is the first two letters of its
+   `location` (`gb` as `uk`) and `GetReserveNearness` loads it per review.
+   Every pick must keep to two caps, counted against the server's active,
+   testing and candidate rows after this review and the picks so far: one
+   row per /20 (IPv4) or /44 (IPv6), and per account at most its
+   `monitors_per_server_limit` + 1 rows (2 + 1 by default; monitors
+   without an account are uncapped). With fewer eligible rows than the
+   batch wants it takes what there is. The batch is a change group of its
+   own: it isn't counted in the cap of rules 1-3 or in the promotion
+   budget. It logs one `trial rule: backfill` line with the counts by kind
+   and the rows the caps refused.
+
+   Otherwise, when no trial started within `trial_every` (default 12h), one
+   random `reserve` row without a violation, of a globally active or testing
    monitor that `monitor-api` heard from in the last 7 days
    (`monitors.last_seen`; never counts as silent), becomes a candidate,
-   reason `trial_start`. A trial start is a
-   status log row `insert` as candidate or `update` from `reserve` to
-   candidate; a testing row demoted to candidate isn't one, and neither is
+   reason `trial_start`.
+
+   A trial start, for the `trial_every` wait, is a status log row `insert`
+   as candidate or `update` from `reserve` to candidate, so a batch counts
+   as one; a testing row demoted to candidate isn't one, and neither is
    the row a scorer inserts for itself.
 
 Rules 1-3 move at most 20 candidates per review (`maxReserveMovesPerReview`).

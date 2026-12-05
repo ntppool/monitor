@@ -120,6 +120,21 @@ func withoutChanged(monitors []evaluatedMonitor, changes []statusChange) []evalu
 	return out
 }
 
+// statusAfter returns a function giving the status of a row once changes
+// are made: the toStatus of its change, or its current status.
+func statusAfter(changes []statusChange) func(evaluatedMonitor) ntpdb.ServerScoresStatus {
+	to := make(map[int64]ntpdb.ServerScoresStatus, len(changes))
+	for _, c := range changes {
+		to[c.monitorID] = c.toStatus
+	}
+	return func(em evaluatedMonitor) ntpdb.ServerScoresStatus {
+		if status, ok := to[em.monitor.ID]; ok {
+			return status
+		}
+		return em.monitor.ServerStatus
+	}
+}
+
 // getEmergencyReason returns the appropriate emergency reason text
 func getEmergencyReason(baseReason string, toStatus ntpdb.ServerScoresStatus, isBootstrap bool) string {
 	prefix := "emergency promotion"

@@ -281,6 +281,37 @@ SELECT EXISTS (
               WHERE m.id = l.monitor_id AND m.type <> 'monitor')
 )::boolean AS started;
 
+-- name: GetReserveNearness :many
+-- How near each reserve row's monitor is to the server, for the trial
+-- rule's backfill: 2 when the monitor's country is a country zone the
+-- server is in, 1 when it is on a continent the server has a country zone
+-- on, 0 otherwise (also when either has no country zone). A monitor's
+-- country is the first two letters of its location, with gb as uk; a
+-- country zone is a zone whose parent's parent is the "@" zone. The api
+-- uses the same mapping when it places servers and monitors.
+WITH country_zones AS (
+  SELECT c.id, c.name, c.parent_id AS continent_id
+    FROM zones c
+    JOIN zones cont ON cont.id = c.parent_id
+    JOIN zones root ON root.id = cont.parent_id AND root.name = '@'
+), server_countries AS (
+  SELECT cz.id, cz.continent_id
+    FROM server_zones sz
+    JOIN country_zones cz ON cz.id = sz.zone_id
+   WHERE sz.server_id = sqlc.arg('server_id')
+)
+SELECT ss.monitor_id,
+    (CASE WHEN cz.id IN (SELECT id FROM server_countries) THEN 2
+          WHEN cz.continent_id IN (SELECT continent_id FROM server_countries) THEN 1
+          ELSE 0 END)::int4 AS nearness
+  FROM server_scores ss
+  JOIN monitors m ON m.id = ss.monitor_id
+  LEFT JOIN country_zones cz ON cz.name =
+    CASE lower(left(m.location, 2)) WHEN 'gb' THEN 'uk' ELSE lower(left(m.location, 2)) END
+ WHERE ss.server_id = sqlc.arg('server_id')
+   AND ss.status = 'reserve'
+   AND m.type = 'monitor';
+
 -- name: GetServerPromotionCounts :one
 -- Promotions across each status boundary on a server within the window. A
 -- swap's demotion (active -> testing, testing -> candidate) is not counted.

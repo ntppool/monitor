@@ -364,6 +364,63 @@ func (q *Queries) GetMonitorsTLSName(ctx context.Context, tlsName pgtype.Text) (
 	return items, nil
 }
 
+const getReserveNearness = `-- name: GetReserveNearness :many
+WITH country_zones AS (
+  SELECT c.id, c.name, c.parent_id AS continent_id
+    FROM zones c
+    JOIN zones cont ON cont.id = c.parent_id
+    JOIN zones root ON root.id = cont.parent_id AND root.name = '@'
+), server_countries AS (
+  SELECT cz.id, cz.continent_id
+    FROM server_zones sz
+    JOIN country_zones cz ON cz.id = sz.zone_id
+   WHERE sz.server_id = $1
+)
+SELECT ss.monitor_id,
+    (CASE WHEN cz.id IN (SELECT id FROM server_countries) THEN 2
+          WHEN cz.continent_id IN (SELECT continent_id FROM server_countries) THEN 1
+          ELSE 0 END)::int4 AS nearness
+  FROM server_scores ss
+  JOIN monitors m ON m.id = ss.monitor_id
+  LEFT JOIN country_zones cz ON cz.name =
+    CASE lower(left(m.location, 2)) WHEN 'gb' THEN 'uk' ELSE lower(left(m.location, 2)) END
+ WHERE ss.server_id = $1
+   AND ss.status = 'reserve'
+   AND m.type = 'monitor'
+`
+
+type GetReserveNearnessRow struct {
+	MonitorID int64 `json:"monitor_id"`
+	Nearness  int32 `json:"nearness"`
+}
+
+// How near each reserve row's monitor is to the server, for the trial
+// rule's backfill: 2 when the monitor's country is a country zone the
+// server is in, 1 when it is on a continent the server has a country zone
+// on, 0 otherwise (also when either has no country zone). A monitor's
+// country is the first two letters of its location, with gb as uk; a
+// country zone is a zone whose parent's parent is the "@" zone. The api
+// uses the same mapping when it places servers and monitors.
+func (q *Queries) GetReserveNearness(ctx context.Context, serverID int64) ([]GetReserveNearnessRow, error) {
+	rows, err := q.db.Query(ctx, getReserveNearness, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetReserveNearnessRow
+	for rows.Next() {
+		var i GetReserveNearnessRow
+		if err := rows.Scan(&i.MonitorID, &i.Nearness); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getScorerLogScores = `-- name: GetScorerLogScores :many
 SELECT ls.id, ls.monitor_id, ls.server_id, ls.ts, ls.score, ls.step, ls."offset", ls.rtt, ls.attributes, ls.status FROM
   log_scores ls,

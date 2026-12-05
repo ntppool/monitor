@@ -1256,25 +1256,12 @@ func (sl *Selector) handleOutOfOrder(
 	// Build newStatusList to check for out-of-order situations
 	nsl := newStatusList{}
 
-	// Add current statuses (accounting for planned changes)
-	statusMap := make(map[int64]ntpdb.ServerScoresStatus)
-	for _, em := range active {
-		statusMap[em.monitor.ID] = em.monitor.ServerStatus
-	}
-	for _, em := range testing {
-		statusMap[em.monitor.ID] = em.monitor.ServerStatus
-	}
-
-	// Apply planned changes to map
-	for _, change := range changes {
-		statusMap[change.monitorID] = change.toStatus
-	}
-
-	// Build list for IsOutOfOrder check
+	// The status of each row accounts for the planned changes
+	statusOf := statusAfter(changes)
 	for _, em := range append(active, testing...) {
 		nsl = append(nsl, newStatus{
 			MonitorID:     em.monitor.ID,
-			CurrentStatus: statusMap[em.monitor.ID],
+			CurrentStatus: statusOf(em),
 			NewState:      em.recommendedState,
 		})
 	}

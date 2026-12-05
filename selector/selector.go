@@ -452,12 +452,20 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	if err != nil {
 		return reviewOutcome{}, fmt.Errorf("failed to get trial start: %w", err)
 	}
+	nearnessRows, err := db.GetReserveNearness(ctx, serverID)
+	if err != nil {
+		return reviewOutcome{}, fmt.Errorf("failed to get reserve nearness: %w", err)
+	}
+	nearness := make(map[int64]int32, len(nearnessRows))
+	for _, r := range nearnessRows {
+		nearness[r.MonitorID] = r.Nearness
+	}
 	budget := sl.promotionBudgetFor(promotionCounts, evaluatedMonitors)
 	changes := sl.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, assignedMonitors, budget)
 	// The trial rule runs last, also in an emergency (when the rules above
 	// change nothing): a server with only reserve rows left needs a trial to
 	// get candidates.
-	changes = append(changes, sl.applyTrialRule(ctx, sl.trialInputFor(evaluatedMonitors, changes, trialStartedRecently))...)
+	changes = append(changes, sl.applyTrialRule(ctx, sl.trialInputFor(serverID, evaluatedMonitors, changes, trialStartedRecently, accountLimits, nearness))...)
 	if sl.metrics != nil {
 		for _, r := range budget.refused() {
 			sl.metrics.TrackPromotionLimited(r.to, r.kind)

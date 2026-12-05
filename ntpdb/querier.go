@@ -29,6 +29,14 @@ type Querier interface {
 	GetMonitorServerStatusCounts(ctx context.Context) ([]GetMonitorServerStatusCountsRow, error)
 	GetMonitorTLSNameIP(ctx context.Context, arg GetMonitorTLSNameIPParams) (GetMonitorTLSNameIPRow, error)
 	GetMonitorsTLSName(ctx context.Context, tlsName pgtype.Text) ([]Monitor, error)
+	// How near each reserve row's monitor is to the server, for the trial
+	// rule's backfill: 2 when the monitor's country is a country zone the
+	// server is in, 1 when it is on a continent the server has a country zone
+	// on, 0 otherwise (also when either has no country zone). A monitor's
+	// country is the first two letters of its location, with gb as uk; a
+	// country zone is a zone whose parent's parent is the "@" zone. The api
+	// uses the same mapping when it places servers and monitors.
+	GetReserveNearness(ctx context.Context, serverID int64) ([]GetReserveNearnessRow, error)
 	GetScorerLogScores(ctx context.Context, arg GetScorerLogScoresParams) ([]LogScore, error)
 	//   this is very slow when there's a backlog, so
 	//   only run it when there are no results to make

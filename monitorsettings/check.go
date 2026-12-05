@@ -39,8 +39,10 @@ type Derived struct {
 	// candidate_window / trial_every.
 	TrialsAtOnce int `json:"trials_at_once"`
 
-	// NewServerCandidates is how many candidates a new server starts
-	// with: candidate_pool + TrialsAtOnce.
+	// NewServerCandidates is the candidate target per server:
+	// candidate_pool + TrialsAtOnce. The selector backfills a server that
+	// is 5 or more short of it; the api currently starts a new server with
+	// this many candidates.
 	NewServerCandidates int `json:"new_server_candidates"`
 }
 

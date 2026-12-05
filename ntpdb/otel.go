@@ -320,6 +320,35 @@ func (_d QuerierTxWithTracing) GetMonitorsTLSName(ctx context.Context, tlsName p
 	return _d.QuerierTx.GetMonitorsTLSName(ctx, tlsName)
 }
 
+// GetReserveNearness implements QuerierTx
+func (_d QuerierTxWithTracing) GetReserveNearness(ctx context.Context, serverID int64) (ga1 []GetReserveNearnessRow, err error) {
+	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetReserveNearness")
+	defer func() {
+		if _d._spanDecorator != nil {
+			_d._spanDecorator(_span, map[string]interface{}{
+				"ctx":      ctx,
+				"serverID": serverID}, map[string]interface{}{
+				"ga1": ga1,
+				"err": err})
+		} else if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// ErrNoRows is not an error condition, just indicates no data found
+				return
+			}
+
+			_span.RecordError(err)
+			_span.SetStatus(_codes.Error, err.Error())
+			_span.SetAttributes(
+				attribute.String("event", "error"),
+				attribute.String("message", err.Error()),
+			)
+		}
+
+		_span.End()
+	}()
+	return _d.QuerierTx.GetReserveNearness(ctx, serverID)
+}
+
 // GetScorerLogScores implements QuerierTx
 func (_d QuerierTxWithTracing) GetScorerLogScores(ctx context.Context, arg GetScorerLogScoresParams) (la1 []LogScore, err error) {
 	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetScorerLogScores")

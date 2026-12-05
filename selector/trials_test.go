@@ -273,7 +273,7 @@ func TestTrialInputForLeavesChangedRows(t *testing.T) {
 	rows = append(rows, trialRow(900, ntpdb.ServerScoresStatusActive))
 	changes := []statusChange{{monitorID: 2}, {monitorID: 501}}
 
-	in := sl.trialInputFor(rows, changes, true)
+	in := sl.trialInputFor(1, rows, changes, true, nil, nil)
 
 	ids := func(rows []evaluatedMonitor) []int64 {
 		var out []int64
@@ -399,7 +399,7 @@ func TestRule7UnpausesToReserve(t *testing.T) {
 }
 
 // A reserve row takes part in no rule but the trial rule: it is not counted
-// as a candidate, and a server with only reserve rows plans only a trial.
+// as a candidate, and a server with only reserve rows plans only trial starts.
 func TestSelectionRulesIgnoreReserve(t *testing.T) {
 	sl := &Selector{log: slog.Default()}
 	server := &serverInfo{ID: 14, AccountID: ptr(int64(9999)), IP: "192.0.2.1", IPVersion: "4"}
@@ -414,10 +414,18 @@ func TestSelectionRulesIgnoreReserve(t *testing.T) {
 		t.Errorf("reserve rows alone planned %+v, want nothing (no promotion to testing either)", changes)
 	}
 
-	changes = sl.applyTrialRule(context.Background(), sl.trialInputFor(rows, nil, false))
-	if len(changes) != 1 || changes[0].reason != reasonTrialStart ||
-		changes[0].fromStatus != ntpdb.ServerScoresStatusReserve || changes[0].toStatus != ntpdb.ServerScoresStatusCandidate {
-		t.Errorf("changes = %+v, want one trial start", changes)
+	// With no candidates the server is short of its whole target, so the
+	// trial rule plans a batch: 36 starts, 12 of them random.
+	changes = sl.applyTrialRule(context.Background(), sl.trialInputFor(14, rows, nil, false, map[int64]*accountLimit{}, nil))
+	reasons := map[string]int{}
+	for _, c := range changes {
+		if c.fromStatus != ntpdb.ServerScoresStatusReserve || c.toStatus != ntpdb.ServerScoresStatusCandidate {
+			t.Errorf("change = %+v, want reserve -> candidate only", c)
+		}
+		reasons[c.reason]++
+	}
+	if want := map[string]int{reasonBackfillRandom: 12, reasonBackfillNearby: 24}; !maps.Equal(reasons, want) {
+		t.Errorf("changes by reason = %v, want %v", reasons, want)
 	}
 }
 
@@ -433,5 +441,293 @@ func TestClassifyServerIgnoresReserve(t *testing.T) {
 	mode := classifyServer(rows)
 	if !mode.Bootstrap || mode.LooksBad {
 		t.Errorf("mode = %+v, want bootstrap and not looking bad with 3 active rows", mode)
+	}
+}
+
+func TestApplyTrialRuleBackfill(t *testing.T) {
+	const (
+		cand   = ntpdb.ServerScoresStatusCandidate
+		res    = ntpdb.ServerScoresStatusReserve
+		tested = ntpdb.ServerScoresStatusTesting
+	)
+
+	tests := []struct {
+		name                 string
+		candidates, reserves []evaluatedMonitor
+		live, demoted        []evaluatedMonitor
+		limits               map[int64]*accountLimit
+		nearness             map[int64]int32
+		// trialDue is set when no trial started within trial_every
+		trialDue bool
+
+		// toReserve maps monitor ID to the reason it moves to reserve
+		toReserve map[int64]string
+		// backfill random and nearby picks, and trial_start picks
+		random, nearby, trialStarts int
+		// notPicked are reserve rows that no change may start
+		notPicked []int64
+	}{
+		{
+			name:       "short 5 backfills, whatever trial_every says",
+			candidates: backfillRows(1, 31, cand, onTrial()),
+			reserves:   backfillRows(500, 40, res, ownAccount()),
+			nearness:   map[int64]int32{500: 2, 501: 2, 502: 1, 503: 1},
+			random:     2,
+			nearby:     3,
+		},
+		{
+			name:        "short 4 falls back to rule 4",
+			candidates:  backfillRows(1, 32, cand, onTrial()),
+			reserves:    backfillRows(500, 40, res, ownAccount()),
+			trialDue:    true,
+			trialStarts: 1,
+		},
+		{
+			name:       "short 4 with a trial started recently: nothing",
+			candidates: backfillRows(1, 32, cand, onTrial()),
+			reserves:   backfillRows(500, 40, res, ownAccount()),
+		},
+		{
+			name: "rule 1 moves count toward short",
+			candidates: slices.Concat(
+				backfillRows(1, 30, cand, onTrial()),
+				backfillRows(100, 3, cand, onTrial(), withViolation(violationNetworkDiversity)),
+			),
+			reserves: backfillRows(500, 40, res, ownAccount()),
+			toReserve: map[int64]string{
+				100: reasonReserveBlocked, 101: reasonReserveBlocked, 102: reasonReserveBlocked,
+			},
+			random: 2,
+			nearby: 4,
+		},
+		{
+			// 3 of the 33 are past their trial with 5 samples each: 30 stay
+			name: "rule 2 moves count toward short",
+			candidates: slices.Concat(
+				backfillRows(1, 30, cand, onTrial()),
+				backfillRows(100, 3, cand, withCount(5)),
+			),
+			reserves:  backfillRows(500, 40, res, ownAccount()),
+			toReserve: idsWithReason(100, 102, reasonTrialEnd),
+			random:    2,
+			nearby:    4,
+		},
+		{
+			// 33 are past their trial with enough samples, the pool is 30
+			name:       "rule 3 moves count toward short",
+			candidates: backfillRows(1, 33, cand),
+			reserves:   backfillRows(500, 40, res, ownAccount()),
+			toReserve:  idsWithReason(31, 33, reasonTrialEnd),
+			random:     2,
+			nearby:     4,
+		},
+		{
+			name: "rows left to the pause logic don't count",
+			candidates: slices.Concat(
+				backfillRows(1, 30, cand, onTrial()),
+				backfillRows(100, 2, cand, onTrial(), withViolation(violationAccount)),
+			),
+			reserves: backfillRows(500, 40, res, ownAccount()),
+			random:   2,
+			nearby:   4,
+		},
+		{
+			name:     "new server",
+			live:     backfillRows(900, 3, tested, ownAccount()),
+			reserves: backfillRows(500, 50, res, ownAccount()),
+			random:   12,
+			nearby:   24,
+		},
+		{
+			name: "respects the network of live rows",
+			live: backfillRows(900, 1, tested),
+			// 500 is first in line, and in the /20 of the testing row
+			reserves:  slices.Concat(backfillRows(500, 1, res, withIP(netIP(900))), backfillRows(501, 40, res)),
+			random:    12,
+			nearby:    24,
+			notPicked: []int64{500},
+		},
+		{
+			name:       "respects the network of the candidates that stay",
+			candidates: slices.Concat(backfillRows(1, 30, cand, onTrial()), backfillRows(31, 1, cand, onTrial(), withIP(netIP(500)))),
+			reserves:   slices.Concat(backfillRows(500, 1, res), backfillRows(501, 40, res)),
+			random:     2,
+			nearby:     3,
+			notPicked:  []int64{500},
+		},
+		{
+			name: "respects the network of rows left to the pause logic",
+			// 100 doesn't count toward the shortfall but keeps its /20,
+			// which 500 is in
+			candidates: slices.Concat(
+				backfillRows(1, 31, cand, onTrial()),
+				backfillRows(100, 1, cand, onTrial(), withViolation(violationAccount), withIP(netIP(500))),
+			),
+			reserves:  slices.Concat(backfillRows(500, 1, res), backfillRows(501, 40, res)),
+			random:    2,
+			nearby:    3,
+			notPicked: []int64{500},
+		},
+		{
+			name:       "respects the network of rows an earlier rule moved to candidate",
+			candidates: backfillRows(1, 31, cand, onTrial()),
+			// 900 is not among the candidates, and 500 is in its /20
+			demoted:   backfillRows(900, 1, cand, withIP(netIP(500))),
+			reserves:  slices.Concat(backfillRows(500, 1, res), backfillRows(501, 40, res)),
+			random:    2,
+			nearby:    3,
+			notPicked: []int64{500},
+		},
+		{
+			name:      "respects the account cap against live rows",
+			live:      backfillRows(900, 3, tested, withAccount(7)),
+			limits:    map[int64]*accountLimit{7: {AccountID: 7, MaxPerServer: 2}},
+			reserves:  slices.Concat(backfillRows(500, 5, res, withAccount(7)), backfillRows(600, 40, res, ownAccount())),
+			random:    12,
+			nearby:    24,
+			notPicked: []int64{500, 501, 502, 503, 504},
+		},
+		{
+			name:       "fewer eligible rows than the batch wants",
+			candidates: backfillRows(1, 10, cand, onTrial()),
+			reserves: slices.Concat(
+				backfillRows(500, 4, res, ownAccount()),
+				backfillRows(600, 3, res, ownAccount(), silent()),
+				backfillRows(700, 3, res, ownAccount(), globally(ntpdb.MonitorsStatusPaused)),
+				backfillRows(800, 3, res, ownAccount(), withViolation(violationNetworkDiversity)),
+			),
+			// the random share is 9, more than there is
+			random:    4,
+			notPicked: []int64{600, 601, 602, 700, 701, 702, 800, 801, 802},
+		},
+		{
+			name:       "no eligible rows",
+			candidates: backfillRows(1, 10, cand, onTrial()),
+			reserves:   backfillRows(500, 5, res, silent()),
+		},
+		{
+			name:     "no reserve rows and no candidates",
+			trialDue: true,
+		},
+		{
+			// A batch is not followed by rule 4's single pick.
+			name:       "a batch and no trial_start",
+			candidates: backfillRows(1, 20, cand, onTrial()),
+			reserves:   backfillRows(500, 40, res, ownAccount()),
+			trialDue:   true,
+			random:     6,
+			nearby:     10,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sl := &Selector{log: slog.Default()}
+			in := baseTrialInput(tt.candidates, tt.reserves)
+			in.target = 36
+			in.trialStartedRecently = !tt.trialDue
+			in.pick = keepOrder
+			in.live = tt.live
+			in.demoted = tt.demoted
+			in.accountLimits = tt.limits
+			in.nearness = tt.nearness
+
+			changes := sl.applyTrialRule(context.Background(), in)
+
+			gotReserve := map[int64]string{}
+			reasons := map[string]int{}
+			started := map[int64]bool{}
+			for _, c := range changes {
+				switch {
+				case c.fromStatus == cand && c.toStatus == res:
+					gotReserve[c.monitorID] = c.reason
+				case c.fromStatus == res && c.toStatus == cand:
+					reasons[c.reason]++
+					if started[c.monitorID] {
+						t.Errorf("monitor %d started twice", c.monitorID)
+					}
+					started[c.monitorID] = true
+				default:
+					t.Errorf("unexpected change %+v", c)
+				}
+			}
+			if !maps.Equal(gotReserve, tt.toReserve) {
+				t.Errorf("moves to reserve = %v, want %v", gotReserve, tt.toReserve)
+			}
+			want := map[string]int{}
+			if tt.random != 0 {
+				want[reasonBackfillRandom] = tt.random
+			}
+			if tt.nearby != 0 {
+				want[reasonBackfillNearby] = tt.nearby
+			}
+			if tt.trialStarts != 0 {
+				want[reasonTrialStart] = tt.trialStarts
+			}
+			if !maps.Equal(reasons, want) {
+				t.Errorf("starts by reason = %v, want %v", reasons, want)
+			}
+			for _, id := range tt.notPicked {
+				if started[id] {
+					t.Errorf("reserve row %d was started", id)
+				}
+			}
+		})
+	}
+}
+
+// What is left of a server's candidates after earlier rules: the rows live
+// or demoted to candidate after the changes of the selection rules, and the
+// settings-based target.
+func TestTrialInputForLive(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+	const (
+		active = ntpdb.ServerScoresStatusActive
+		tested = ntpdb.ServerScoresStatusTesting
+		cand   = ntpdb.ServerScoresStatusCandidate
+		res    = ntpdb.ServerScoresStatusReserve
+		paused = ntpdb.ServerScoresStatusPaused
+	)
+	rows := []evaluatedMonitor{
+		trialRow(1, cand),   // promoted to testing: live
+		trialRow(2, active), // demoted to candidate: not live
+		trialRow(3, res),    // never live
+		trialRow(4, paused), // never live
+		trialRow(5, active), // unchanged: live
+		trialRow(6, tested), // unchanged: live
+		trialRow(7, tested), // demoted to candidate: not live
+		trialRow(8, active), // paused: not live
+		trialRow(9, tested), // promoted to active: live
+		trialRow(10, cand),  // unchanged candidate: not live
+	}
+	changes := []statusChange{
+		{monitorID: 1, fromStatus: cand, toStatus: tested},
+		{monitorID: 2, fromStatus: active, toStatus: cand},
+		{monitorID: 7, fromStatus: tested, toStatus: cand},
+		{monitorID: 8, fromStatus: active, toStatus: paused},
+		{monitorID: 9, fromStatus: tested, toStatus: active},
+	}
+
+	in := sl.trialInputFor(42, rows, changes, false, nil, nil)
+
+	var live []int64
+	for _, em := range in.live {
+		live = append(live, em.monitor.ID)
+	}
+	slices.Sort(live)
+	if !slices.Equal(live, []int64{1, 5, 6, 9}) {
+		t.Errorf("live = %v, want [1 5 6 9]", live)
+	}
+	var demoted []int64
+	for _, em := range in.demoted {
+		demoted = append(demoted, em.monitor.ID)
+	}
+	slices.Sort(demoted)
+	if !slices.Equal(demoted, []int64{2, 7}) {
+		t.Errorf("demoted = %v, want [2 7]", demoted)
+	}
+	// candidate_pool 30 and 6 trials at once with the default settings
+	if in.target != 36 {
+		t.Errorf("target = %d, want 36", in.target)
 	}
 }

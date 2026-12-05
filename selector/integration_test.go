@@ -7,13 +7,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.ntppool.org/common/config/monitorsettings"
 	"go.ntppool.org/common/database"
 	"go.ntppool.org/monitor/ntpdb"
 	"go.ntppool.org/monitor/testutil"
@@ -626,8 +626,8 @@ func TestPausedRowWithoutSamplesUnpauses(t *testing.T) {
 }
 
 // A review moves a candidate past its trial without samples to reserve, starts
-// a trial with a reserve row, and leaves a reserve row with an unchangeable
-// violation alone: it isn't paused and doesn't start a trial.
+// candidates from the reserve rows that can, and leaves a reserve row with an unchangeable
+// violation alone: it isn't paused and doesn't become a candidate.
 func TestReviewWithReserveRows(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	defer tdb.Close()
@@ -691,20 +691,12 @@ func TestReviewWithReserveRows(t *testing.T) {
 		t.Fatalf("clear status log: %v", err)
 	}
 
-	// Only the row without a violation of a monitor that isn't silent may be
-	// offered to the pick.
-	var offered []int
-	pick := func(n int) int {
-		offered = append(offered, n)
-		return 0
-	}
+	// The server is short of its candidates, so the trial rule starts a
+	// batch; only the row without a violation of a monitor that isn't silent
+	// may be in it.
 	sl := newTestSelector(t, tdb)
-	sl.pickReserve = pick
 	if !reviewServerWith(t, tdb, sl, serverID).Changed {
 		t.Error("processServer made no changes")
-	}
-	if !slices.Equal(offered, []int{1}) {
-		t.Errorf("reserve rows offered to the trial pick = %v, want [1]", offered)
 	}
 
 	assertServerStatuses(t, tdb, serverID, map[int64]ntpdb.ServerScoresStatus{
@@ -828,5 +820,332 @@ func TestReviewBlockedByNetworkDiversity(t *testing.T) {
 	want := map[string]float64{"candidate>reserve " + reasonReserveBlocked: 1}
 	if !maps.Equal(counted, want) {
 		t.Errorf("status changes = %v, want %v", counted, want)
+	}
+}
+
+// geoZoneCount is the number of zones createGeoZones creates.
+const geoZoneCount = 7
+
+// createGeoZones creates the zones @, europe, asia, de, nl, uk and jp with
+// ids from firstID on: the countries are two levels below the root, as the
+// nearness query expects. It returns the zone ids by name.
+func createGeoZones(t *testing.T, tdb *testutil.TestDB, firstID int64) map[string]int64 {
+	t.Helper()
+	zones := []struct{ name, parent string }{
+		{"@", ""},
+		{"europe", "@"},
+		{"asia", "@"},
+		{"de", "europe"},
+		{"nl", "europe"},
+		{"uk", "europe"},
+		{"jp", "asia"},
+	}
+	if len(zones) != geoZoneCount {
+		t.Fatalf("%d zones, geoZoneCount is %d", len(zones), geoZoneCount)
+	}
+	ids := make(map[string]int64, len(zones))
+	for i, z := range zones {
+		id := firstID + int64(i)
+		var parent *int64
+		if z.parent != "" {
+			parent = ptr(ids[z.parent])
+		}
+		if _, err := tdb.Exec(tdb.Context(), `INSERT INTO zones (id, name, parent_id) VALUES ($1, $2, $3)`,
+			id, z.name, parent); err != nil {
+			t.Fatalf("create zone %s: %v", z.name, err)
+		}
+		ids[z.name] = id
+	}
+	return ids
+}
+
+// joinZone puts the server in the zone.
+func joinZone(t *testing.T, tdb *testutil.TestDB, serverID, zoneID int64) {
+	t.Helper()
+	if _, err := tdb.Exec(tdb.Context(), `INSERT INTO server_zones (server_id, zone_id) VALUES ($1, $2)`,
+		serverID, zoneID); err != nil {
+		t.Fatalf("join server %d to zone %d: %v", serverID, zoneID, err)
+	}
+}
+
+// cleanupGeoZones deletes the zones of createGeoZones and the servers'
+// membership in them.
+func cleanupGeoZones(t *testing.T, tdb *testutil.TestDB, firstID int64) {
+	t.Helper()
+	ids := make([]int64, 0, geoZoneCount)
+	for i := range int64(geoZoneCount) {
+		ids = append(ids, firstID+i)
+	}
+	for _, q := range []string{
+		"DELETE FROM server_zones WHERE zone_id = ANY($1)",
+		"DELETE FROM zones WHERE id = ANY($1)",
+	} {
+		if _, err := tdb.Exec(tdb.Context(), q, ids); err != nil {
+			t.Logf("cleanup %q: %v", q, err)
+		}
+	}
+}
+
+// The nearness of a reserve row's monitor to the server: 2 in the server's
+// country, 1 on its continent, 0 otherwise.
+func TestGetReserveNearness(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	// Ids outside 1000-9999 (CleanupTestData's range); delete only our rows.
+	const (
+		accountID     = 93300
+		zoneServerID  = 93301
+		bareServerID  = 93302
+		ukServerID    = 93303
+		sameCountryID = 93304
+		continentID   = 93305
+		otherID       = 93306
+		noZoneID      = 93307
+		candidateID   = 93308
+		gbID          = 93309
+		upperCaseID   = 93311
+		rootZoneID    = 93320
+	)
+	serverIDs := []int64{zoneServerID, bareServerID, ukServerID}
+	monitorIDs := []int64{sameCountryID, continentID, otherID, noZoneID, candidateID, gbID, upperCaseID}
+	cleanup := func() {
+		cleanupGeoZones(t, tdb, rootZoneID)
+		// the monitors have rows on all the servers
+		for _, id := range serverIDs {
+			cleanupReviewServer(t, tdb, id, monitorIDs, []int64{accountID})
+		}
+	}
+	cleanup()
+	defer cleanup()
+
+	zones := createGeoZones(t, tdb, rootZoneID)
+
+	factory.CreateTestAccount(t, accountID, "nearness-account")
+	for i, id := range serverIDs {
+		factory.CreateTestServer(t, id, fmt.Sprintf("192.0.2.%d", 230+i), "v4", nil)
+	}
+	joinZone(t, tdb, zoneServerID, zones["de"])
+	joinZone(t, tdb, ukServerID, zones["uk"])
+
+	locations := map[int64]string{
+		sameCountryID: "deham1",
+		continentID:   "nlams1",
+		otherID:       "jptyo1",
+		noZoneID:      "xxabc1",
+		candidateID:   "deham2",
+		gbID:          "gblon1",
+		upperCaseID:   "DEHAM1",
+	}
+	for i, id := range monitorIDs {
+		factory.CreateTestMonitor(t, id, fmt.Sprintf("nearness-%d.test", id), accountID, fmt.Sprintf("198.51.100.%d", 230+i), "active")
+		if _, err := tdb.Exec(tdb.Context(), `UPDATE monitors SET location = $1 WHERE id = $2`, locations[id], id); err != nil {
+			t.Fatalf("set location: %v", err)
+		}
+		status := "reserve"
+		if id == candidateID {
+			status = "candidate"
+		}
+		for _, serverID := range serverIDs {
+			factory.CreateTestServerScore(t, serverID, id, status, 0)
+		}
+	}
+
+	tests := []struct {
+		name     string
+		serverID int64
+		// want maps monitor ID to nearness
+		want map[int64]int32
+	}{
+		{
+			// gblon1 is in uk, on the continent of de; DEHAM1 is de
+			name:     "server in a country zone",
+			serverID: zoneServerID,
+			want:     map[int64]int32{sameCountryID: 2, continentID: 1, otherID: 0, noZoneID: 0, gbID: 1, upperCaseID: 2},
+		},
+		{
+			// gb is the uk zone
+			name:     "server in the uk zone",
+			serverID: ukServerID,
+			want:     map[int64]int32{sameCountryID: 1, continentID: 1, otherID: 0, noZoneID: 0, gbID: 2, upperCaseID: 1},
+		},
+		{
+			name:     "server without zone",
+			serverID: bareServerID,
+			want:     map[int64]int32{sameCountryID: 0, continentID: 0, otherID: 0, noZoneID: 0, gbID: 0, upperCaseID: 0},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := tdb.Queries().GetReserveNearness(tdb.Context(), tt.serverID)
+			if err != nil {
+				t.Fatalf("GetReserveNearness: %v", err)
+			}
+			got := map[int64]int32{}
+			for _, r := range rows {
+				got[r.MonitorID] = r.Nearness
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("nearness = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// settingsWithPool returns settings with the default values and a
+// candidate pool of its own.
+type settingsWithPool int
+
+func (p settingsWithPool) Current() monitorsettings.MonitorSettings {
+	s := monitorsettings.MonitorSettings{}.WithDefaults()
+	s.CandidatePool = int(p)
+	return s
+}
+
+// A server with no candidates is short of its target by more than the
+// batch threshold: one review makes candidates of the reserve rows it
+// can, spread over accounts and networks, nearby ones first.
+func TestReviewBackfillsShortServer(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	// Ids outside 1000-9999 (CleanupTestData's range); delete only our rows.
+	const (
+		serverAccountID = 93400
+		serverID        = 93401
+		firstZoneID     = 93410
+		// 2 active monitors, each with an account of its own: 93420-93421;
+		// 12 reserve rows, monitor and account ids 93430-93441
+		firstActiveID  = 93420
+		firstReserveID = 93430
+		activeCount    = 2
+		reserveCount   = 12
+	)
+	var monitorIDs, accountIDs []int64
+	accountIDs = append(accountIDs, serverAccountID)
+	for id := int64(firstActiveID); id < firstActiveID+activeCount; id++ {
+		monitorIDs = append(monitorIDs, id)
+		accountIDs = append(accountIDs, id)
+	}
+	for id := int64(firstReserveID); id < firstReserveID+reserveCount; id++ {
+		monitorIDs = append(monitorIDs, id)
+		accountIDs = append(accountIDs, id)
+	}
+	// The reserve rows: 4 in the server's country, 4 on its continent, 4
+	// elsewhere
+	location := func(id int64) string {
+		switch (id - firstReserveID) / 4 {
+		case 0:
+			return "deham1"
+		case 1:
+			return "nlams1"
+		default:
+			return "jptyo1"
+		}
+	}
+
+	tests := []struct {
+		name string
+		// pool is the candidate pool; the target is the pool + 6
+		pool int
+		// wantCandidates is the number of reserve rows that become candidates
+		wantCandidates int
+	}{
+		{"the supply is the limit", 30, reserveCount},
+		// target 9: 3 random and 6 nearby, so the 4 country rows are all in
+		{"nearby rows come first", 3, 9},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cleanup := func() {
+				cleanupReviewServer(t, tdb, serverID, monitorIDs, accountIDs)
+				cleanupGeoZones(t, tdb, firstZoneID)
+			}
+			cleanup()
+			defer cleanup()
+
+			now := time.Now()
+			accountID := int64(serverAccountID)
+			zones := createGeoZones(t, tdb, firstZoneID)
+			factory.CreateTestAccount(t, serverAccountID, "backfill-server-account")
+			factory.CreateTestServer(t, serverID, "192.0.2.240", "v4", &accountID)
+			joinZone(t, tdb, serverID, zones["de"])
+
+			rtt := int32(25000)
+			for i := range int64(activeCount) {
+				id := int64(firstActiveID) + i
+				factory.CreateTestAccount(t, id, fmt.Sprintf("backfill-account-%d", id))
+				factory.CreateTestMonitor(t, id, fmt.Sprintf("backfill-active-%d.test", id), id, netIP(i+1), "active")
+				factory.CreateTestServerScore(t, serverID, id, "active", 20)
+				for j := range 5 {
+					factory.CreateTestLogScore(t, serverID, id, 20, 1, &rtt, now.Add(-time.Duration(j)*time.Minute))
+				}
+			}
+			for i := range int64(reserveCount) {
+				id := int64(firstReserveID) + i
+				factory.CreateTestAccount(t, id, fmt.Sprintf("backfill-account-%d", id))
+				factory.CreateTestMonitor(t, id, fmt.Sprintf("backfill-reserve-%d.test", id), id, netIP(activeCount+i+1), "active")
+				factory.CreateTestServerScore(t, serverID, id, "reserve", 0)
+				if _, err := tdb.Exec(tdb.Context(), `UPDATE monitors SET last_seen = $1, location = $2 WHERE id = $3`,
+					now, location(id), id); err != nil {
+					t.Fatalf("set last_seen and location: %v", err)
+				}
+			}
+			// The inserts of the rows above are not trial starts of this test.
+			if _, err := tdb.Exec(tdb.Context(), `DELETE FROM server_scores_status_log WHERE server_id = $1`, serverID); err != nil {
+				t.Fatalf("clear status log: %v", err)
+			}
+
+			sl := newTestSelector(t, tdb)
+			sl.settings = settingsWithPool(tt.pool)
+			if !reviewServerWith(t, tdb, sl, serverID).Changed {
+				t.Error("processServer made no changes")
+			}
+
+			rows, err := tdb.Query(tdb.Context(),
+				`SELECT monitor_id, status FROM server_scores WHERE server_id = $1 AND monitor_id >= $2`,
+				serverID, firstReserveID)
+			if err != nil {
+				t.Fatalf("read statuses: %v", err)
+			}
+			defer rows.Close()
+			candidates := map[int64]bool{}
+			for rows.Next() {
+				var id int64
+				var status string
+				if err := rows.Scan(&id, &status); err != nil {
+					t.Fatalf("scan: %v", err)
+				}
+				if status == "candidate" {
+					candidates[id] = true
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read statuses: %v", err)
+			}
+			if len(candidates) != tt.wantCandidates {
+				t.Errorf("%d candidates, want %d", len(candidates), tt.wantCandidates)
+			}
+			for id := int64(firstReserveID); id < firstReserveID+4; id++ {
+				if !candidates[id] {
+					t.Errorf("monitor %d in the server's country is still reserve", id)
+				}
+			}
+
+			var logged int
+			if err := tdb.QueryRow(tdb.Context(),
+				`SELECT count(*) FROM server_scores_status_log
+				  WHERE server_id = $1 AND op = 'update' AND old_status = 'reserve' AND new_status = 'candidate'`,
+				serverID).Scan(&logged); err != nil {
+				t.Fatalf("count status log: %v", err)
+			}
+			if logged != tt.wantCandidates {
+				t.Errorf("%d reserve -> candidate updates in the status log, want %d", logged, tt.wantCandidates)
+			}
+		})
 	}
 }
