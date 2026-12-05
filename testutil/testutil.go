@@ -18,6 +18,8 @@ package testutil
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.ntppool.org/monitor/ntpdb"
 )
@@ -34,6 +37,7 @@ type TestDB struct {
 	*pgxpool.Pool
 	queries *ntpdb.Queries
 	ctx     context.Context
+	t       *testing.T
 	// lock holds the advisory lock that NewTestDB takes shared and
 	// NewExclusiveTestDB exclusive, until Close
 	lock *pgx.Conn
@@ -43,20 +47,35 @@ type TestDB struct {
 // using the database during an exclusive test.
 const testDBLockKey = 0x6e74706d6f6e // "ntpmon"
 
+// lockNotAvailable is the SQLSTATE of a lock wait that ran into
+// lock_timeout.
+const lockNotAvailable = "55P03"
+
+const (
+	sharedLockQuery    = "SELECT pg_advisory_lock_shared($1)"
+	exclusiveLockQuery = "SELECT pg_advisory_lock($1)"
+)
+
+// testDBLockTimeout bounds the wait for the advisory lock, so a test that
+// hangs while it holds the lock fails the tests waiting for it before go
+// test's 10 minute timeout, and they say why. The scorer's exclusive tests
+// take a few seconds each.
+const testDBLockTimeout = 2 * time.Minute
+
 // NewTestDB creates a new test database connection. Tests of other
 // packages use the database at the same time.
 func NewTestDB(t *testing.T) *TestDB {
-	return newTestDB(t, "pg_advisory_lock_shared")
+	return newTestDB(t, false)
 }
 
 // NewExclusiveTestDB creates a new test database connection that no other
 // test uses until Close. It waits for the tests using the database to
 // finish, and makes new ones wait.
 func NewExclusiveTestDB(t *testing.T) *TestDB {
-	return newTestDB(t, "pg_advisory_lock")
+	return newTestDB(t, true)
 }
 
-func newTestDB(t *testing.T, lockFunc string) *TestDB {
+func newTestDB(t *testing.T, exclusive bool) *TestDB {
 	t.Helper()
 	dbURL := os.Getenv("TEST_DATABASE_URL")
 	if dbURL == "" {
@@ -69,12 +88,6 @@ func newTestDB(t *testing.T, lockFunc string) *TestDB {
 		t.Fatalf("Failed to connect to test database: %v", err)
 	}
 
-	// Test connection
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Fatalf("Failed to ping test database: %v", err)
-	}
-
 	// The lock is held by a session of its own, outside the pool, and
 	// released when Close ends that session.
 	conn, err := pool.Acquire(ctx)
@@ -83,9 +96,26 @@ func newTestDB(t *testing.T, lockFunc string) *TestDB {
 		t.Fatalf("Failed to get a connection for the test database lock: %v", err)
 	}
 	lock := conn.Hijack()
-	if _, err := lock.Exec(ctx, "SELECT "+lockFunc+"($1)", int64(testDBLockKey)); err != nil {
-		_ = lock.Close(ctx)
+
+	lockQuery := sharedLockQuery
+	if exclusive {
+		lockQuery = exclusiveLockQuery
+	}
+	timeout := fmt.Sprintf("SET lock_timeout = %d", testDBLockTimeout.Milliseconds())
+	if _, err := lock.Exec(ctx, timeout); err != nil {
+		err = errors.Join(err, lock.Close(ctx))
 		pool.Close()
+		t.Fatalf("Failed to set the test database lock timeout: %v", err)
+	}
+	if _, err := lock.Exec(ctx, lockQuery, int64(testDBLockKey)); err != nil {
+		var pgErr *pgconn.PgError
+		timedOut := errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+		err = errors.Join(err, lock.Close(ctx))
+		pool.Close()
+		if timedOut {
+			t.Fatalf("Timed out after %s waiting for the integration test database advisory lock (key %#x): another test holds it: %v",
+				testDBLockTimeout, testDBLockKey, err)
+		}
 		t.Fatalf("Failed to lock the test database: %v", err)
 	}
 
@@ -93,6 +123,7 @@ func newTestDB(t *testing.T, lockFunc string) *TestDB {
 		Pool:    pool,
 		queries: ntpdb.New(pool),
 		ctx:     ctx,
+		t:       t,
 		lock:    lock,
 	}
 }
@@ -101,7 +132,9 @@ func newTestDB(t *testing.T, lockFunc string) *TestDB {
 // lock.
 func (tdb *TestDB) Close() {
 	tdb.Pool.Close()
-	_ = tdb.lock.Close(tdb.ctx)
+	if err := tdb.lock.Close(tdb.ctx); err != nil {
+		tdb.t.Errorf("Failed to release the test database lock: %v", err)
+	}
 }
 
 // Queries returns the ntpdb queries instance

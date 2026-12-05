@@ -239,8 +239,10 @@ func TestGetMonitorPriority_TiesByMonitorID(t *testing.T) {
 		testutil.AssertEqual(t, int32(16), r.MonitorPriority, "priority of monitor %d", r.ID)
 		got = append(got, r.ID)
 	}
-	want := slices.Clone(monitorIDs)
-	slices.Reverse(want)
+	var want []int64
+	for id := int64(90262); id <= 90269; id++ {
+		want = append(want, id)
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("row order = %v, want %v", got, want)
 	}
