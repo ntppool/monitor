@@ -233,6 +233,11 @@ status log and the sample counts, never health:
    (`monitors.last_seen`; never counts as silent), becomes a candidate,
    reason `trial_start`.
 
+   Neither a batch nor the single pick takes the row of a monitor whose
+   candidate row on the server moved to `reserve` within `trial_every`
+   (`GetTrialEndedSince`), so a monitor whose trial just ended, or that
+   rule 1 just moved, isn't picked again at once.
+
    A trial start, for the `trial_every` wait, is a status log row `insert`
    as candidate or `update` from `reserve` to candidate, so a batch counts
    as one; a testing row demoted to candidate isn't one, and neither is

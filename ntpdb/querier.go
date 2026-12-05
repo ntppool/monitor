@@ -77,6 +77,11 @@ type Querier interface {
 	// too.
 	GetSettingsTrialStarts(ctx context.Context, sinceSeconds float64) ([]GetSettingsTrialStartsRow, error)
 	GetSystemSetting(ctx context.Context, key string) ([]byte, error)
+	// The monitors whose candidate row on the server moved to reserve within
+	// the window. The trial rule starts no trial with them until the window
+	// has passed, so a monitor whose trial just ended isn't picked again at
+	// once.
+	GetTrialEndedSince(ctx context.Context, arg GetTrialEndedSinceParams) ([]int64, error)
 	// Whether a candidate trial started on the server within the window: a row
 	// inserted as a candidate, or a reserve row made a candidate. A testing row
 	// demoted to candidate is not a trial, and neither is the row a scorer

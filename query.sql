@@ -281,6 +281,17 @@ SELECT EXISTS (
               WHERE m.id = l.monitor_id AND m.type <> 'monitor')
 )::boolean AS started;
 
+-- name: GetTrialEndedSince :many
+-- The monitors whose candidate row on the server moved to reserve within
+-- the window. The trial rule starts no trial with them until the window
+-- has passed, so a monitor whose trial just ended isn't picked again at
+-- once.
+SELECT DISTINCT l.monitor_id
+  FROM server_scores_status_log l
+  WHERE l.server_id = sqlc.arg('server_id')
+    AND l.ts > NOW() - make_interval(secs => sqlc.arg('since_seconds')::float8)
+    AND l.op = 'update' AND l.old_status = 'candidate' AND l.new_status = 'reserve';
+
 -- name: GetReserveNearness :many
 -- How near each reserve row's monitor is to the server, for the trial
 -- rule's backfill: 2 when the monitor's country is a country zone the

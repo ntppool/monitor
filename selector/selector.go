@@ -452,6 +452,17 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	if err != nil {
 		return reviewOutcome{}, fmt.Errorf("failed to get trial start: %w", err)
 	}
+	endedIDs, err := db.GetTrialEndedSince(ctx, ntpdb.GetTrialEndedSinceParams{
+		ServerID:     serverID,
+		SinceSeconds: settings.TrialEvery.Duration.Seconds(),
+	})
+	if err != nil {
+		return reviewOutcome{}, fmt.Errorf("failed to get trial ends: %w", err)
+	}
+	endedRecently := make(map[int64]bool, len(endedIDs))
+	for _, id := range endedIDs {
+		endedRecently[id] = true
+	}
 	nearnessRows, err := db.GetReserveNearness(ctx, serverID)
 	if err != nil {
 		return reviewOutcome{}, fmt.Errorf("failed to get reserve nearness: %w", err)
@@ -465,7 +476,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	// The trial rule runs last, also in an emergency (when the rules above
 	// change nothing): a server with only reserve rows left needs a trial to
 	// get candidates.
-	changes = append(changes, sl.applyTrialRule(ctx, sl.trialInputFor(serverID, evaluatedMonitors, changes, trialStartedRecently, accountLimits, nearness))...)
+	changes = append(changes, sl.applyTrialRule(ctx, sl.trialInputFor(serverID, evaluatedMonitors, changes, trialStartedRecently, endedRecently, accountLimits, nearness))...)
 	if sl.metrics != nil {
 		for _, r := range budget.refused() {
 			sl.metrics.TrackPromotionLimited(r.to, r.kind)

@@ -1195,6 +1195,43 @@ func (q *Queries) GetSystemSetting(ctx context.Context, key string) ([]byte, err
 	return value, err
 }
 
+const getTrialEndedSince = `-- name: GetTrialEndedSince :many
+SELECT DISTINCT l.monitor_id
+  FROM server_scores_status_log l
+  WHERE l.server_id = $1
+    AND l.ts > NOW() - make_interval(secs => $2::float8)
+    AND l.op = 'update' AND l.old_status = 'candidate' AND l.new_status = 'reserve'
+`
+
+type GetTrialEndedSinceParams struct {
+	ServerID     int64   `json:"server_id"`
+	SinceSeconds float64 `json:"since_seconds"`
+}
+
+// The monitors whose candidate row on the server moved to reserve within
+// the window. The trial rule starts no trial with them until the window
+// has passed, so a monitor whose trial just ended isn't picked again at
+// once.
+func (q *Queries) GetTrialEndedSince(ctx context.Context, arg GetTrialEndedSinceParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, getTrialEndedSince, arg.ServerID, arg.SinceSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var monitor_id int64
+		if err := rows.Scan(&monitor_id); err != nil {
+			return nil, err
+		}
+		items = append(items, monitor_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getTrialStartedSince = `-- name: GetTrialStartedSince :one
 SELECT EXISTS (
     SELECT 1

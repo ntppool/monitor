@@ -50,7 +50,10 @@ type trialInput struct {
 	nearness map[int64]int32
 	// trialStartedRecently is set when a trial started within trial_every.
 	trialStartedRecently bool
-	now                  time.Time
+	// endedRecently are the monitors whose candidate row moved to reserve
+	// within trial_every. They start no trial until then.
+	endedRecently map[int64]bool
+	now           time.Time
 	// pool is the number of candidates a server keeps once trials end.
 	pool int
 	// window is the length of a trial.
@@ -65,7 +68,7 @@ type trialInput struct {
 // trialInputFor builds the trial rule's input from the rows of a review,
 // leaving out the rows changed by the selection rules: a candidate changed
 // there is neither moved to reserve nor counted in the pool.
-func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedMonitor, changes []statusChange, trialStartedRecently bool, accountLimits map[int64]*accountLimit, nearness map[int64]int32) trialInput {
+func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedMonitor, changes []statusChange, trialStartedRecently bool, endedRecently map[int64]bool, accountLimits map[int64]*accountLimit, nearness map[int64]int32) trialInput {
 	var candidates, reserves []evaluatedMonitor
 	for _, em := range withoutChanged(evaluatedMonitors, changes) {
 		switch em.monitor.ServerStatus {
@@ -101,6 +104,7 @@ func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedM
 		accountLimits:        accountLimits,
 		nearness:             nearness,
 		trialStartedRecently: trialStartedRecently,
+		endedRecently:        endedRecently,
 		now:                  time.Now(),
 		pick:                 sl.pickReserve,
 		pool:                 settings.CandidatePool,
@@ -165,7 +169,9 @@ func eligibleForTrial(em evaluatedMonitor) bool {
 //     (pickBatch): a third at random, the rest nearby, and spread over
 //     networks and accounts. The batch isn't held back by trial_every.
 //     Otherwise, when no trial started within trial_every, one random
-//     reserve row becomes a candidate. Never a row of a silent monitor.
+//     reserve row becomes a candidate. Never a row of a silent monitor,
+//     nor of a monitor whose candidate row moved to reserve within
+//     trial_every.
 //
 // Rules 1-3 share maxReserveMovesPerReview. A batch is a change group of
 // its own.
@@ -241,7 +247,7 @@ func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusC
 
 	var eligible []evaluatedMonitor
 	for _, em := range in.reserves {
-		if eligibleForTrial(em) {
+		if eligibleForTrial(em) && !in.endedRecently[em.monitor.ID] {
 			eligible = append(eligible, em)
 		}
 	}

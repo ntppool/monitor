@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -1146,6 +1147,88 @@ func TestReviewBackfillsShortServer(t *testing.T) {
 			if logged != tt.wantCandidates {
 				t.Errorf("%d reserve -> candidate updates in the status log, want %d", logged, tt.wantCandidates)
 			}
+
+			// A second review keeps the picks: the spread caps kept them
+			// clear of trial rule 1.
+			reviewServerWith(t, tdb, sl, serverID)
+			var undone int
+			if err := tdb.QueryRow(tdb.Context(),
+				`SELECT count(*) FROM server_scores_status_log
+				  WHERE server_id = $1 AND op = 'update' AND old_status = 'candidate' AND new_status = 'reserve'`,
+				serverID).Scan(&undone); err != nil {
+				t.Fatalf("count status log: %v", err)
+			}
+			if undone != 0 {
+				t.Errorf("the second review moved %d candidates back to reserve", undone)
+			}
 		})
+	}
+}
+
+func TestGetTrialEndedSince(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	// Ids outside 1000-9999 (CleanupTestData's range); delete only our rows.
+	const (
+		accountID = 93600
+		serverID  = 93601
+		// moved candidate -> reserve now
+		endedID = 93610
+		// moved candidate -> reserve 13h ago
+		oldEndID = 93611
+		// moved reserve -> candidate now
+		startedID = 93612
+		// a candidate that stays
+		stayedID = 93613
+	)
+	monitorIDs := []int64{endedID, oldEndID, startedID, stayedID}
+	cleanup := func() { cleanupReviewServer(t, tdb, serverID, monitorIDs, []int64{accountID}) }
+	cleanup()
+	defer cleanup()
+
+	factory.CreateTestAccount(t, accountID, "trial-ended-account")
+	factory.CreateTestServer(t, serverID, "192.0.2.250", "v4", nil)
+	for i, id := range monitorIDs {
+		factory.CreateTestMonitor(t, id, fmt.Sprintf("trial-ended-%d.test", id), accountID, netIP(int64(i+1)), "active")
+	}
+	factory.CreateTestServerScore(t, serverID, endedID, "candidate", 0)
+	factory.CreateTestServerScore(t, serverID, oldEndID, "candidate", 0)
+	factory.CreateTestServerScore(t, serverID, startedID, "reserve", 0)
+	factory.CreateTestServerScore(t, serverID, stayedID, "candidate", 0)
+
+	for _, st := range []struct {
+		q    string
+		args []any
+	}{
+		{
+			`UPDATE server_scores SET status = 'reserve' WHERE server_id = $1 AND monitor_id = ANY($2)`,
+			[]any{serverID, []int64{endedID, oldEndID}},
+		},
+		{
+			`UPDATE server_scores SET status = 'candidate' WHERE server_id = $1 AND monitor_id = $2`,
+			[]any{serverID, startedID},
+		},
+		{
+			`UPDATE server_scores_status_log SET ts = NOW() - interval '13 hours' WHERE server_id = $1 AND monitor_id = $2`,
+			[]any{serverID, oldEndID},
+		},
+	} {
+		if _, err := tdb.Exec(tdb.Context(), st.q, st.args...); err != nil {
+			t.Fatalf("%s: %v", st.q, err)
+		}
+	}
+
+	got, err := tdb.Queries().GetTrialEndedSince(tdb.Context(), ntpdb.GetTrialEndedSinceParams{
+		ServerID:     serverID,
+		SinceSeconds: (12 * time.Hour).Seconds(),
+	})
+	if err != nil {
+		t.Fatalf("GetTrialEndedSince: %v", err)
+	}
+	if !slices.Equal(got, []int64{endedID}) {
+		t.Errorf("GetTrialEndedSince = %v, want [%d]", got, endedID)
 	}
 }

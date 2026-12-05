@@ -273,7 +273,7 @@ func TestTrialInputForLeavesChangedRows(t *testing.T) {
 	rows = append(rows, trialRow(900, ntpdb.ServerScoresStatusActive))
 	changes := []statusChange{{monitorID: 2}, {monitorID: 501}}
 
-	in := sl.trialInputFor(1, rows, changes, true, nil, nil)
+	in := sl.trialInputFor(1, rows, changes, true, nil, nil, nil)
 
 	ids := func(rows []evaluatedMonitor) []int64 {
 		var out []int64
@@ -416,7 +416,7 @@ func TestSelectionRulesIgnoreReserve(t *testing.T) {
 
 	// With no candidates the server is short of its whole target, so the
 	// trial rule plans a batch: 36 starts, 12 of them random.
-	changes = sl.applyTrialRule(context.Background(), sl.trialInputFor(14, rows, nil, false, map[int64]*accountLimit{}, nil))
+	changes = sl.applyTrialRule(context.Background(), sl.trialInputFor(14, rows, nil, false, nil, map[int64]*accountLimit{}, nil))
 	reasons := map[string]int{}
 	for _, c := range changes {
 		if c.fromStatus != ntpdb.ServerScoresStatusReserve || c.toStatus != ntpdb.ServerScoresStatusCandidate {
@@ -459,6 +459,9 @@ func TestApplyTrialRuleBackfill(t *testing.T) {
 		nearness             map[int64]int32
 		// trialDue is set when no trial started within trial_every
 		trialDue bool
+		// endedRecently are monitors whose candidate row moved to reserve
+		// within trial_every
+		endedRecently map[int64]bool
 
 		// toReserve maps monitor ID to the reason it moves to reserve
 		toReserve map[int64]string
@@ -588,6 +591,35 @@ func TestApplyTrialRuleBackfill(t *testing.T) {
 			notPicked: []int64{500, 501, 502, 503, 504},
 		},
 		{
+			name: "respects the account cap against the candidates that stay",
+			// account 7 has 3 candidates, its cap of 2 + 1
+			candidates: slices.Concat(
+				backfillRows(1, 28, cand, onTrial()),
+				backfillRows(100, 3, cand, onTrial(), withAccount(7)),
+			),
+			limits:    map[int64]*accountLimit{7: {AccountID: 7, MaxPerServer: 2}},
+			reserves:  slices.Concat(backfillRows(500, 2, res, withAccount(7)), backfillRows(600, 40, res, ownAccount())),
+			random:    2,
+			nearby:    3,
+			notPicked: []int64{500, 501},
+		},
+		{
+			name:          "no batch pick of a row whose trial just ended",
+			candidates:    backfillRows(1, 31, cand, onTrial()),
+			reserves:      backfillRows(500, 40, res, ownAccount()),
+			endedRecently: map[int64]bool{500: true, 501: true},
+			random:        2,
+			nearby:        3,
+			notPicked:     []int64{500, 501},
+		},
+		{
+			name:          "no single pick of a row whose trial just ended",
+			candidates:    backfillRows(1, 32, cand, onTrial()),
+			reserves:      backfillRows(500, 1, res, ownAccount()),
+			endedRecently: map[int64]bool{500: true},
+			trialDue:      true,
+		},
+		{
 			name:       "fewer eligible rows than the batch wants",
 			candidates: backfillRows(1, 10, cand, onTrial()),
 			reserves: slices.Concat(
@@ -631,6 +663,7 @@ func TestApplyTrialRuleBackfill(t *testing.T) {
 			in.demoted = tt.demoted
 			in.accountLimits = tt.limits
 			in.nearness = tt.nearness
+			in.endedRecently = tt.endedRecently
 
 			changes := sl.applyTrialRule(context.Background(), in)
 
@@ -708,7 +741,7 @@ func TestTrialInputForLive(t *testing.T) {
 		{monitorID: 9, fromStatus: tested, toStatus: active},
 	}
 
-	in := sl.trialInputFor(42, rows, changes, false, nil, nil)
+	in := sl.trialInputFor(42, rows, changes, false, nil, nil, nil)
 
 	var live []int64
 	for _, em := range in.live {

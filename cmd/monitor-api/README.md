@@ -18,7 +18,8 @@ tracks agent status over MQTT.
 - the checks: errors and warnings
 - the load per IP version: servers and monitors, rows per status,
   candidates per server, trials started in the last 24h against the
-  expected number, promotions in `promotion_window` against
+  number one trial per `trial_every` gives (backfill batches and new
+  servers add to it), promotions in `promotion_window` against
   `health_promotions`, candidate probes per monitor and hour, and the
   servers in bootstrap mode
 

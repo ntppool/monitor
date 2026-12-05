@@ -301,7 +301,7 @@ func printSettingsReport(out io.Writer, r settingsReport) error {
 
 		c := l.CandidatesPerServer
 		fmt.Fprintf(&b, "  candidates per server: avg %.1f, p50 %d, p90 %d, max %d\n", c.Avg, c.P50, c.P90, c.Max)
-		fmt.Fprintf(&b, "  trials started in %s: %d, at most %.0f expected (servers x %s / trial_every %s); a new server's first candidates count too\n",
+		fmt.Fprintf(&b, "  trials started in %s: %d, %.0f from one trial per trial_every (servers x %s / trial_every %s); backfill batches and a new server's first candidates come on top\n",
 			l.Trials.Window, l.Trials.Started, l.Trials.Expected, l.Trials.Window, shared.FormatDuration(s.TrialEvery.Duration))
 
 		p := l.Promotions
