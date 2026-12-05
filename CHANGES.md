@@ -1,6 +1,6 @@
 # NTP Pool Monitor Changes
 
-## Unreleased
+## v4.4.0
 
 ### Upgrade notes
 - Run api migration 066 with this release. It adds `new_candidate_window` (24h) to `system_settings("monitors")`; without it `monitor-api` uses the default and its settings check warns that the key is missing. A `monitor-api` from before this release reports the key as unknown until it is upgraded.
@@ -8,8 +8,10 @@
 
 ### Server
 - Candidates on a `server_scores` row created within `new_candidate_window` (setting, default 24h, minimum 1h) are handed out every `interval_testing` instead of every `interval_candidate`. A new or restored server's candidates and a new monitor's first candidates reach the samples the selector needs within hours, so it can replace testing monitors that bootstrap picked from one unrepresentative first sample before they become active. Before, a candidate needed about 32h, and by then the first picks were active and replaced at most one a day. Trials of reserve rows created before that keep `interval_candidate`; a reserve row of a new server, or of a new monitor, that the selector backfills within the window gets the shorter interval too. While a new monitor's rows are within the window, backfill batches on many servers can give it the shorter interval at once. `queue_handout_interval_seconds` for candidates includes these shorter intervals.
-- `monitor-api db settings` calls `candidate_pool` plus the trials at once the "candidate target per server" (was "new-server candidates"), the number the selector backfills to.
+- `monitor-api db settings` labels `candidate_pool` plus the trials running at once as the "candidate target per server" (was "new-server candidates"), the number the selector backfills to.
 - `monitor-api db settings` compares the trials started in the last 24h with the number one trial per `trial_every` gives, and says that backfill batches and new servers come on top. Before, it called that number the most to expect.
+- `GetServers` responses tell the agent how long to wait before it polls again. `--idle-initial-delay` (default 3s, 1ms to 120s) is sent with an empty batch as the first wait of the agent's idle backoff. `--partial-batch-poll-interval` (default 0, 0 to 120s) is sent with a batch smaller than `batch_size` as the least time between the starts of two `GetServers` calls. A full batch carries neither. Both take whole milliseconds; other values stop `monitor-api` at startup. Older agents ignore both, and the defaults match what a new agent does without them. Keep the partial interval at 0 until the new metrics show a baseline; `cmd/monitor-api/README.md` lists the checks for a trial.
+- New metric `get_servers_batches_total` counts successful `GetServers` responses by `ip_version` and `outcome` (`empty`, `partial`, `full`).
 
 ### Selector
 - Candidate backfill: a server 5 or more candidates short of its target, `candidate_pool` plus the trials running at once (36 with the default settings), gets a batch of `reserve` rows as candidates in one review. Before, it got one every `trial_every`, and a server that lost most of its candidates took about two weeks to refill. The shortfall is counted after trial rules 1-3 in the same review.
@@ -24,6 +26,17 @@
 - A server with no active monitors no longer gets promotions that break a constraint (network, account, account limit, diversity). The next review demoted such a monitor again, so the server cycled between promoting and demoting the same monitors without gaining one.
 - Fix: a Postgres deadlock or serialization failure in one server's review made the selector exit. Each server is now reviewed in its own transaction; before, up to 10 servers shared one. Such a review is rolled back and logged at ERROR, and the server is reviewed again a minute later. The new `selector_reviews_failed_total` counts them by `reason` (`deadlock`, `serialization`). Other errors still make the selector exit.
 - A review stops at the first database error, in a status change or in recording constraint violations, and is rolled back. Before, it logged the error and went on in the aborted transaction, where every later statement failed.
+
+### Agent
+- After an empty batch the agent waits 3 seconds, or the `monitor-api` idle hint, and 1.5 times longer after each empty batch, up to 2 minutes (±30%). It keeps that pace until it gets work. Before, it started over at 3 seconds after 15 minutes of empty batches.
+- Errors back off on their own, from 3 seconds up to 2 minutes, and start over after 15 minutes as before. An error no longer resets the wait between empty batches.
+- After a partial batch the agent starts its next `GetServers` no sooner than the `monitor-api` partial interval after the start of the previous one, also when the batch failed. After a full batch it polls again at once.
+- New metric `monitor.get_servers_poll_interval`: the seconds between `GetServers` starts, by `ip_version` and how the earlier call ended (`previous_outcome`: `empty`, `work`, `error`).
+- Fix: the agent checks that its IP version is active, that no other client holds its MQTT session, and the local clock before every `GetServers` call. Before, it checked the first two only when it got work or after 15 minutes of empty batches or errors, so it could take and submit a batch while another client held its session.
+
+### Build
+- `go.ntppool.org/common` v0.12.1, which adds the `new_candidate_window` setting
+- `make release-snapshot` builds every archive and package into `dist/` without publishing, for example to build the agent for macOS. It replaces `scripts/run-goreleaser`, which v4.2.4 removed.
 
 ## v4.3.1
 
