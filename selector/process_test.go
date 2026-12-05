@@ -3,6 +3,7 @@ package selector
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"testing"
 
@@ -471,6 +472,17 @@ func countChanges(changes []statusChange, from, to ntpdb.ServerScoresStatus, rea
 	return n
 }
 
+// changedIDs returns the monitors of the changes from -> to, in order.
+func changedIDs(changes []statusChange, from, to ntpdb.ServerScoresStatus) []int64 {
+	var ids []int64
+	for _, c := range changes {
+		if c.fromStatus == from && c.toStatus == to {
+			ids = append(ids, c.monitorID)
+		}
+	}
+	return ids
+}
+
 func TestSelectionRulesPromotionBudget(t *testing.T) {
 	const (
 		candidate = ntpdb.ServerScoresStatusCandidate
@@ -654,30 +666,23 @@ func TestSelectionRulesNetworkDiversityWithinReview(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			sl := &Selector{log: slog.Default()}
 			rows := budgetScenario(tt.active, 0, 0, 0, 0)
 			for i := range rows {
 				rows[i].monitor.IP = "203.0.113.1"
 			}
 			for i, ip := range tt.candidateIPs {
-				extra := budgetScenario(0, 0, 1, 0, 50+i)
-				extra[0].monitor.ID = int64(20 + i)
-				extra[0].monitor.IP = ip
-				rows = append(rows, extra[0])
+				em := sampledMonitor(sl, int64(20+i), ntpdb.ServerScoresStatusCandidate, true, 20)
+				em.monitor.IP = ip
+				rows = append(rows, em)
 			}
 
-			sl := &Selector{log: slog.Default()}
 			changes := sl.applySelectionRules(
-				context.Background(), rows, &serverInfo{ID: 1982},
-				map[int64]*accountLimit{},
+				context.Background(), rows, &serverInfo{ID: 1982}, accountLimitsFor(rows),
 				sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
 			)
 
-			var got []int64
-			for _, c := range changes {
-				if c.fromStatus == ntpdb.ServerScoresStatusCandidate && c.toStatus == ntpdb.ServerScoresStatusTesting {
-					got = append(got, c.monitorID)
-				}
-			}
+			got := changedIDs(changes, ntpdb.ServerScoresStatusCandidate, ntpdb.ServerScoresStatusTesting)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("promoted to testing %v, want %v; changes: %+v", got, tt.want, changes)
 			}
@@ -690,7 +695,7 @@ func TestSelectionRulesNetworkDiversityWithinReview(t *testing.T) {
 // monitors, so promoting it gains nothing.
 func TestSelectionRulesZeroActiveRespectsConstraints(t *testing.T) {
 	// candidate IPs, best first; candidate IDs start at 20, and each
-	// candidate is in its own account (accountLimitsFor)
+	// candidate is in its own account (sampledMonitor)
 	ips := []string{
 		"198.18.0.10",  // 20: same account as the server
 		"192.0.2.10",   // 21
@@ -701,31 +706,58 @@ func TestSelectionRulesZeroActiveRespectsConstraints(t *testing.T) {
 		"198.18.48.10", // 26
 		"198.18.64.10", // 27
 	}
+	sl := &Selector{log: slog.Default()}
 	var rows []evaluatedMonitor
 	for i, ip := range ips {
-		em := budgetScenario(0, 0, 1, 0, 50+i)[0]
-		em.monitor.ID = int64(20 + i)
-		em.monitor.AccountID = ptr(em.monitor.ID)
+		em := sampledMonitor(sl, int64(20+i), ntpdb.ServerScoresStatusCandidate, true, 20)
 		em.monitor.IP = ip
 		rows = append(rows, em)
 	}
 	server := &serverInfo{ID: 1982, AccountID: ptr(int64(20)), IP: "198.51.100.1", IPVersion: "v4"}
 
-	sl := &Selector{log: slog.Default()}
 	changes := sl.applySelectionRules(
 		context.Background(), rows, server, accountLimitsFor(rows),
 		sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
 	)
 
-	var got []int64
-	for _, c := range changes {
-		if c.fromStatus == ntpdb.ServerScoresStatusCandidate && c.toStatus == ntpdb.ServerScoresStatusTesting {
-			got = append(got, c.monitorID)
-		}
-	}
 	// Rule 5 promotes two, Rule 6 the rest; 20 and 22 are left out
+	got := changedIDs(changes, ntpdb.ServerScoresStatusCandidate, ntpdb.ServerScoresStatusTesting)
 	want := []int64{21, 23, 24, 25, 26, 27}
 	if !slices.Equal(got, want) {
 		t.Errorf("promoted to testing %v, want %v; changes: %+v", got, want, changes)
+	}
+}
+
+// With no active monitors, the testing row that keeps its network's place is
+// promoted to active in the review that demotes the other row of the pair:
+// the promotion sees the planned demotion.
+func TestSelectionRulesPromotionSeesPlannedDemotion(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+	server := &serverInfo{ID: 1982}
+
+	// two testing rows in one /20; the first keeps the network's place
+	var monitors []monitorCandidate
+	for i, ip := range []string{"192.0.2.10", "192.0.2.11"} {
+		m := sampledMonitor(sl, int64(10+i), ntpdb.ServerScoresStatusTesting, true, monitorsettings.HistoricalMinForActive).monitor
+		m.IP = ip
+		monitors = append(monitors, m)
+	}
+	rows := sl.evaluateMonitors(monitors, server, nil, nil)
+
+	changes := sl.applySelectionRules(
+		context.Background(), rows, server, accountLimitsFor(rows),
+		sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
+	)
+
+	want := map[int64]ntpdb.ServerScoresStatus{
+		10: ntpdb.ServerScoresStatusActive,
+		11: ntpdb.ServerScoresStatusCandidate,
+	}
+	got := map[int64]ntpdb.ServerScoresStatus{}
+	for _, c := range changes {
+		got[c.monitorID] = c.toStatus
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("changes to %v, want %v; changes: %+v", got, want, changes)
 	}
 }

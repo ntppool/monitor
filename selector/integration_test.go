@@ -1373,3 +1373,33 @@ func TestReviewDemotesWorseOfPair(t *testing.T) {
 		t.Errorf("testing -> candidate demotions = %d, want 1", n)
 	}
 }
+
+// A row that leaves anyway doesn't keep its network's place: an active row
+// of a globally paused monitor is blocked, and the testing row in its /20
+// stays.
+func TestReviewLeavingRowHoldsNoPlace(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	s := newReviewScenario(t, tdb, 93500)
+	defer s.cleanup()
+
+	const (
+		pausedID  = 93520
+		testingID = 93521
+	)
+	s.addMonitor(pausedID, "192.0.2.10", "active", 3000)
+	s.addMonitor(testingID, "192.0.2.11", "testing", 20000)
+	if _, err := tdb.Exec(tdb.Context(), `UPDATE monitors SET status = 'paused' WHERE id = $1`, pausedID); err != nil {
+		t.Fatalf("pause monitor: %v", err)
+	}
+	s.clearStatusLog()
+
+	if !reviewServer(t, tdb, s.serverID).Changed {
+		t.Fatal("review made no changes")
+	}
+	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
+		pausedID:  ntpdb.ServerScoresStatusCandidate,
+		testingID: ntpdb.ServerScoresStatusTesting,
+	})
+}

@@ -105,17 +105,15 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 		monitorID   int64
 		monitorIP   string
 		others      []monitorCandidate
-		targetState ntpdb.ServerScoresStatus
 		wantErr     bool
 		errContains string
 	}{
 		{
-			name:        "no_existing_monitors",
-			monitorID:   1,
-			monitorIP:   "192.168.1.10",
-			others:      []monitorCandidate{},
-			targetState: ntpdb.ServerScoresStatusActive,
-			wantErr:     false,
+			name:      "no_existing_monitors",
+			monitorID: 1,
+			monitorIP: "192.168.1.10",
+			others:    []monitorCandidate{},
+			wantErr:   false,
 		},
 		{
 			name:      "ipv4_no_diversity_conflict",
@@ -128,8 +126,7 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusActive,
 				},
 			},
-			targetState: ntpdb.ServerScoresStatusActive,
-			wantErr:     false,
+			wantErr: false,
 		},
 		{
 			name:      "ipv4_diversity_conflict_same_20",
@@ -147,7 +144,6 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusActive,
 				},
 			},
-			targetState: ntpdb.ServerScoresStatusActive,
 			wantErr:     true,
 			errContains: "monitor would conflict",
 		},
@@ -162,8 +158,7 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusActive,
 				},
 			},
-			targetState: ntpdb.ServerScoresStatusActive,
-			wantErr:     false,
+			wantErr: false,
 		},
 		{
 			name:      "ipv6_diversity_conflict_same_44",
@@ -181,7 +176,6 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusActive,
 				},
 			},
-			targetState: ntpdb.ServerScoresStatusActive,
 			wantErr:     true,
 			errContains: "monitor would conflict",
 		},
@@ -201,8 +195,7 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusTesting,
 				},
 			},
-			targetState: ntpdb.ServerScoresStatusActive,
-			wantErr:     true, // Conflicts with active monitor when targeting active
+			wantErr: true, // Conflicts with active monitor when targeting active
 		},
 		{
 			name:      "self_reference_should_not_conflict",
@@ -220,14 +213,13 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusActive,
 				},
 			},
-			targetState: ntpdb.ServerScoresStatusActive,
-			wantErr:     false, // Should not conflict with itself
+			wantErr: false, // Should not conflict with itself
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := sl.checkNetworkDiversityConstraint(tt.monitorID, tt.monitorIP, tt.others, tt.targetState)
+			err := sl.checkNetworkDiversityConstraint(tt.monitorID, tt.monitorIP, tt.others)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("checkNetworkDiversityConstraint() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -240,7 +232,7 @@ func TestCheckNetworkDiversityConstraint(t *testing.T) {
 	}
 }
 
-func TestCanPromoteToTestingEmergencyOverride(t *testing.T) {
+func TestCanPromoteToTesting(t *testing.T) {
 	sl := &Selector{
 		log: slog.Default(),
 	}
@@ -621,7 +613,7 @@ func TestCheckConstraintResolution(t *testing.T) {
 
 // Of the active and testing rows in one diversity network only the first
 // keeps its place: active rows before testing rows, and within a status the
-// order of the rows (best first).
+// order of the rows (best first). A row that leaves anyway holds no place.
 func TestCheckNetworkDiversityIterative(t *testing.T) {
 	const (
 		active    = ntpdb.ServerScoresStatusActive
@@ -633,10 +625,22 @@ func TestCheckNetworkDiversityIterative(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		rows []monitorCandidate
-		want []int64
+		name    string
+		rows    []monitorCandidate
+		leaving []int64
+		want    []int64
 	}{
+		{
+			name:    "a row that leaves anyway doesn't hold the slot",
+			rows:    []monitorCandidate{row(10, active, "192.0.2.10"), row(11, testing_, "192.0.2.11")},
+			leaving: []int64{10},
+		},
+		{
+			name:    "the next row holds the slot",
+			rows:    []monitorCandidate{row(10, active, "192.0.2.10"), row(11, testing_, "192.0.2.11"), row(12, testing_, "192.0.2.12")},
+			leaving: []int64{10},
+			want:    []int64{12},
+		},
 		{
 			name: "testing pair loses the second",
 			rows: []monitorCandidate{row(10, testing_, "192.0.2.10"), row(11, testing_, "192.0.2.11")},
@@ -679,7 +683,11 @@ func TestCheckNetworkDiversityIterative(t *testing.T) {
 	sl := &Selector{}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := sl.checkNetworkDiversityIterative(tt.rows)
+			leaving := map[int64]bool{}
+			for _, id := range tt.leaving {
+				leaving[id] = true
+			}
+			violations := sl.checkNetworkDiversityIterative(tt.rows, leaving)
 			var got []int64
 			for id, v := range violations {
 				if v.Type != violationNetworkDiversity {

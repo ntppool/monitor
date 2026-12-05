@@ -54,6 +54,18 @@ func isUnchangeableConstraint(violationType constraintViolationType) bool {
 		violationType == violationAccount
 }
 
+// newViolation returns a violation of monitor. A stored violation of the same
+// type keeps its time, so Since says when the violation started.
+func newViolation(monitor *monitorCandidate, violationType constraintViolationType, details string) *constraintViolation {
+	violation := &constraintViolation{Type: violationType, Details: details, Since: time.Now()}
+	if monitor.ConstraintViolationType != nil &&
+		*monitor.ConstraintViolationType == string(violationType) &&
+		monitor.ConstraintViolationSince != nil {
+		violation.Since = *monitor.ConstraintViolationSince
+	}
+	return violation
+}
+
 // checkNetworkConstraint verifies that monitor and server are not in the same subnet
 func (sl *Selector) checkNetworkConstraint(
 	monitorIP string,
@@ -112,15 +124,15 @@ func diversityPrefix(addr netip.Addr) (netip.Prefix, error) {
 	return prefix, nil
 }
 
-// checkNetworkDiversityConstraint verifies that we don't have multiple monitors
-// in the same /44 (IPv6) or /20 (IPv4) network for active and testing states.
+// checkNetworkDiversityConstraint verifies that a promotion to testing or
+// active doesn't put a second active or testing monitor in a /44 (IPv6) or
+// /20 (IPv4) network.
 // others are the server's rows with the status each has at this point of the
 // review.
 func (sl *Selector) checkNetworkDiversityConstraint(
 	monitorID int64,
 	monitorIP string,
 	others []monitorCandidate,
-	targetState ntpdb.ServerScoresStatus,
 ) error {
 	if monitorIP == "" {
 		return nil // Can't check without IP
@@ -162,22 +174,12 @@ func (sl *Selector) checkNetworkDiversityConstraint(
 			continue // Skip invalid IPs
 		}
 
-		// Must be same address family
-		if candidateAddr.Is4() != existingAddr.Is4() {
-			continue
-		}
-
-		// Check if in same diversity network
+		// A promotion to testing or active conflicts with any active or
+		// testing row in the same diversity network (Contains is false
+		// across address families)
 		if candidatePrefix.Contains(existingAddr) {
-			// Special handling: if we're trying to promote to testing and there's already
-			// an active monitor in this network, or if we're trying to promote to active
-			// and there's already a testing or active monitor, it's a violation
-			if (targetState == ntpdb.ServerScoresStatusTesting && existingStatus == ntpdb.ServerScoresStatusActive) ||
-				(targetState == ntpdb.ServerScoresStatusActive && (existingStatus == ntpdb.ServerScoresStatusActive || existingStatus == ntpdb.ServerScoresStatusTesting)) ||
-				(targetState == ntpdb.ServerScoresStatusTesting && existingStatus == ntpdb.ServerScoresStatusTesting) {
-				return fmt.Errorf("monitor would conflict with existing %s monitor in same /%d network (%s)",
-					existingStatus, candidatePrefix.Bits(), candidatePrefix.String())
-			}
+			return fmt.Errorf("monitor would conflict with existing %s monitor in same /%d network (%s)",
+				existingStatus, candidatePrefix.Bits(), candidatePrefix.String())
 		}
 	}
 
@@ -279,18 +281,7 @@ func (sl *Selector) checkConstraints(
 ) *constraintViolation {
 	// Check network constraint
 	if err := sl.checkNetworkConstraint(monitor.IP, server.IP); err != nil {
-		violation := &constraintViolation{
-			Type:    violationNetworkSameSubnet,
-			Details: err.Error(),
-		}
-		// If we have a stored violation of the same type, preserve the timestamp
-		if monitor.ConstraintViolationType != nil &&
-			*monitor.ConstraintViolationType == string(violationNetworkSameSubnet) &&
-			monitor.ConstraintViolationSince != nil {
-			violation.Since = *monitor.ConstraintViolationSince
-		} else {
-			violation.Since = time.Now()
-		}
+		violation := newViolation(monitor, violationNetworkSameSubnet, err.Error())
 
 		return violation
 	}
@@ -306,36 +297,14 @@ func (sl *Selector) checkConstraints(
 			}
 		}
 
-		violation := &constraintViolation{
-			Type:    violationType,
-			Details: err.Error(),
-		}
-		// If we have a stored violation of the same type, preserve the timestamp
-		if monitor.ConstraintViolationType != nil &&
-			*monitor.ConstraintViolationType == string(violationType) &&
-			monitor.ConstraintViolationSince != nil {
-			violation.Since = *monitor.ConstraintViolationSince
-		} else {
-			violation.Since = time.Now()
-		}
+		violation := newViolation(monitor, violationType, err.Error())
 
 		return violation
 	}
 
 	// Check network diversity constraints
-	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, others, targetState); err != nil {
-		violation := &constraintViolation{
-			Type:    violationNetworkDiversity,
-			Details: err.Error(),
-		}
-		// If we have a stored violation of the same type, preserve the timestamp
-		if monitor.ConstraintViolationType != nil &&
-			*monitor.ConstraintViolationType == string(violationNetworkDiversity) &&
-			monitor.ConstraintViolationSince != nil {
-			violation.Since = *monitor.ConstraintViolationSince
-		} else {
-			violation.Since = time.Now()
-		}
+	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, others); err != nil {
+		violation := newViolation(monitor, violationNetworkDiversity, err.Error())
 
 		return violation
 	}
@@ -517,18 +486,7 @@ func (sl *Selector) checkNonAccountConstraints(
 ) *constraintViolation {
 	// Check network constraint (same subnet)
 	if err := sl.checkNetworkConstraint(monitor.IP, server.IP); err != nil {
-		violation := &constraintViolation{
-			Type:    violationNetworkSameSubnet,
-			Details: err.Error(),
-		}
-		// If we have a stored violation of the same type, preserve the timestamp
-		if monitor.ConstraintViolationType != nil &&
-			*monitor.ConstraintViolationType == string(violationNetworkSameSubnet) &&
-			monitor.ConstraintViolationSince != nil {
-			violation.Since = *monitor.ConstraintViolationSince
-		} else {
-			violation.Since = time.Now()
-		}
+		violation := newViolation(monitor, violationNetworkSameSubnet, err.Error())
 
 		return violation
 	}
@@ -536,18 +494,7 @@ func (sl *Selector) checkNonAccountConstraints(
 	// Check same account constraint (not account limits)
 	if monitor.AccountID != nil && server.AccountID != nil {
 		if *monitor.AccountID == *server.AccountID {
-			violation := &constraintViolation{
-				Type:    violationAccount,
-				Details: "monitor from same account as server",
-			}
-			// If we have a stored violation of the same type, preserve the timestamp
-			if monitor.ConstraintViolationType != nil &&
-				*monitor.ConstraintViolationType == string(violationAccount) &&
-				monitor.ConstraintViolationSince != nil {
-				violation.Since = *monitor.ConstraintViolationSince
-			} else {
-				violation.Since = time.Now()
-			}
+			violation := newViolation(monitor, violationAccount, "monitor from same account as server")
 
 			return violation
 		}
@@ -689,29 +636,42 @@ func (sl *Selector) checkConstraintResolution(
 	return false
 }
 
+// leavesAnyway reports whether an active or testing row is on its way out
+// whatever network diversity says: its monitor isn't globally active or
+// testing, it breaks another constraint (violation), or it has no samples.
+func leavesAnyway(monitor monitorCandidate, violation *constraintViolation) bool {
+	if !inService(monitor.ServerStatus) {
+		return false
+	}
+	if monitor.GlobalStatus != ntpdb.MonitorsStatusActive && monitor.GlobalStatus != ntpdb.MonitorsStatusTesting {
+		return true
+	}
+	if violation != nil && violation.Type != violationNone {
+		return true
+	}
+	return !monitor.HasMetrics
+}
+
 // checkNetworkDiversityIterative finds the active and testing rows that share
 // a diversity network (/20 or /44) with a row ranked before them. Active rows
 // rank before testing rows, so a testing row doesn't push out an active one;
 // within a status the rows keep their order, best first as GetMonitorPriority
 // returns them. The first row in a network keeps its place and only the
 // others are flagged, so a pair loses one row, not both, as with
-// checkAccountConstraintsIterative.
-func (sl *Selector) checkNetworkDiversityIterative(monitors []monitorCandidate) map[int64]*constraintViolation {
+// checkAccountConstraintsIterative. The rows in leaving (see leavesAnyway)
+// are left out: they hold no place and aren't flagged.
+func (sl *Selector) checkNetworkDiversityIterative(monitors []monitorCandidate, leaving map[int64]bool) map[int64]*constraintViolation {
 	violations := make(map[int64]*constraintViolation)
 	kept := make(map[netip.Prefix]*monitorCandidate)
 
 	for _, status := range []ntpdb.ServerScoresStatus{ntpdb.ServerScoresStatusActive, ntpdb.ServerScoresStatusTesting} {
 		for i := range monitors {
 			monitor := &monitors[i]
-			if monitor.ServerStatus != status || monitor.IP == "" {
+			if monitor.ServerStatus != status || leaving[monitor.ID] {
 				continue
 			}
-			addr, err := netip.ParseAddr(monitor.IP)
-			if err != nil {
-				continue // Skip invalid IPs
-			}
-			prefix, err := diversityPrefix(addr)
-			if err != nil {
+			prefix, ok := networkKey(monitor.IP)
+			if !ok {
 				continue
 			}
 
@@ -721,20 +681,9 @@ func (sl *Selector) checkNetworkDiversityIterative(monitors []monitorCandidate) 
 				continue
 			}
 
-			violation := &constraintViolation{
-				Type: violationNetworkDiversity,
-				Details: fmt.Sprintf("monitor conflicts with %s monitor %d in same /%d network (%s)",
-					first.ServerStatus, first.ID, prefix.Bits(), prefix.String()),
-			}
-			// Preserve the timestamp of a stored violation of the same type
-			if monitor.ConstraintViolationType != nil &&
-				*monitor.ConstraintViolationType == string(violationNetworkDiversity) &&
-				monitor.ConstraintViolationSince != nil {
-				violation.Since = *monitor.ConstraintViolationSince
-			} else {
-				violation.Since = time.Now()
-			}
-			violations[monitor.ID] = violation
+			violations[monitor.ID] = newViolation(monitor, violationNetworkDiversity,
+				fmt.Sprintf("monitor conflicts with %s monitor %d in same /%d network (%s)",
+					first.ServerStatus, first.ID, prefix.Bits(), prefix.String()))
 		}
 	}
 

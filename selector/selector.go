@@ -339,6 +339,64 @@ func (sl *Selector) ProcessServerSimulation(ctx context.Context, db ntpdb.Querie
 	return sl.processServer(ctx, db, serverID)
 }
 
+// evaluateMonitors checks the constraints of every row of a server, on every
+// review, so a change of the constraint rules is noticed. An account limit
+// violation (accountLimitViolations, from checkAccountConstraintsIterative)
+// comes first, then the constraints against the server (subnet, same
+// account), then network diversity, which leaves out the rows that are
+// leaving anyway. Candidate and reserve rows also get testingViolation.
+func (sl *Selector) evaluateMonitors(
+	monitors []monitorCandidate,
+	server *serverInfo,
+	accountLimits map[int64]*accountLimit,
+	accountLimitViolations map[int64]*constraintViolation,
+) []evaluatedMonitor {
+	violations := make([]*constraintViolation, len(monitors))
+	leaving := make(map[int64]bool)
+	for i := range monitors {
+		if violation, hasAccountViolation := accountLimitViolations[monitors[i].ID]; hasAccountViolation {
+			violations[i] = violation
+		} else {
+			violations[i] = sl.checkNonAccountConstraints(&monitors[i], server)
+		}
+		if leavesAnyway(monitors[i], violations[i]) {
+			leaving[monitors[i].ID] = true
+		}
+	}
+	diversityViolations := sl.checkNetworkDiversityIterative(monitors, leaving)
+	evaluatedMonitors := make([]evaluatedMonitor, 0, len(monitors))
+
+	for i, monitor := range monitors {
+		currentViolation := violations[i]
+		if violation, ok := diversityViolations[monitor.ID]; ok && currentViolation.Type == violationNone {
+			currentViolation = violation
+		}
+
+		if currentViolation.Type != violationNone && sl.metrics != nil {
+			sl.metrics.TrackConstraintViolation(&monitor, currentViolation.Type)
+		}
+
+		// Compute legacy recommendedState for backward compatibility
+		state := sl.determineState(&monitor, currentViolation)
+
+		em := evaluatedMonitor{
+			monitor:          monitor,
+			currentViolation: currentViolation,
+			recommendedState: state,
+		}
+		// The trial rule judges candidate and reserve rows by what a
+		// promotion to testing would run into, the check the promotion
+		// itself makes (canPromoteToTesting).
+		if monitor.ServerStatus == ntpdb.ServerScoresStatusCandidate ||
+			monitor.ServerStatus == ntpdb.ServerScoresStatusReserve {
+			em.testingViolation = sl.checkConstraints(&monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, monitors)
+		}
+		evaluatedMonitors = append(evaluatedMonitors, em)
+	}
+
+	return evaluatedMonitors
+}
+
 // skipUnknownStatuses drops rows whose server_scores status isn't known to
 // this version, logging each one.
 func (sl *Selector) skipUnknownStatuses(rows []ntpdb.GetMonitorPriorityRow, serverID int64) []ntpdb.GetMonitorPriorityRow {
@@ -399,47 +457,8 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	for i, row := range assignedMonitors {
 		monitors[i] = convertMonitorPriorityToCandidate(row)
 	}
-	diversityViolations := sl.checkNetworkDiversityIterative(monitors)
-	evaluatedMonitors := make([]evaluatedMonitor, 0, len(monitors))
 
-	for _, monitor := range monitors {
-		// Check non-account constraints for ALL monitors on EVERY run
-		// This allows us to detect when constraint rules change
-		var currentViolation *constraintViolation
-
-		// First check if this monitor has an account limit violation from iterative checking
-		if violation, hasAccountViolation := accountLimitViolations[monitor.ID]; hasAccountViolation {
-			currentViolation = violation
-		} else {
-			// Check the constraints against the server (subnet, same
-			// account), then network diversity
-			currentViolation = sl.checkNonAccountConstraints(&monitor, server)
-			if violation, ok := diversityViolations[monitor.ID]; ok && currentViolation.Type == violationNone {
-				currentViolation = violation
-			}
-		}
-
-		if currentViolation.Type != violationNone && sl.metrics != nil {
-			sl.metrics.TrackConstraintViolation(&monitor, currentViolation.Type)
-		}
-
-		// Compute legacy recommendedState for backward compatibility
-		state := sl.determineState(&monitor, currentViolation)
-
-		em := evaluatedMonitor{
-			monitor:          monitor,
-			currentViolation: currentViolation,
-			recommendedState: state,
-		}
-		// The trial rule judges candidate and reserve rows by what a
-		// promotion to testing would run into, the check the promotion
-		// itself makes (canPromoteToTesting).
-		if monitor.ServerStatus == ntpdb.ServerScoresStatusCandidate ||
-			monitor.ServerStatus == ntpdb.ServerScoresStatusReserve {
-			em.testingViolation = sl.checkConstraints(&monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, monitors)
-		}
-		evaluatedMonitors = append(evaluatedMonitors, em)
-	}
+	evaluatedMonitors := sl.evaluateMonitors(monitors, server, accountLimits, accountLimitViolations)
 
 	// Step 6: Apply selection rules, limited by the promotions of the last
 	// promotion_window

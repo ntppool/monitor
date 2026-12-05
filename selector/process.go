@@ -411,17 +411,15 @@ func (sl *Selector) applyRule3TestingToActivePromotion(
 			}
 
 			req := promotionRequest{
-				monitor:           &em.monitor,
-				server:            selCtx.server,
-				workingLimits:     workingAccountLimits,
-				planned:           selCtx.planned,
-				emergencyOverride: selCtx.emergencyOverride,
-				fromStatus:        ntpdb.ServerScoresStatusTesting,
-				toStatus:          ntpdb.ServerScoresStatusActive,
-				baseReason:        "promotion to active",
-				emergencyReason:   getEmergencyReason("promotion to active", ntpdb.ServerScoresStatusActive, false),
-				kind:              promotionFill,
-				budget:            selCtx.budget,
+				monitor:       &em.monitor,
+				server:        selCtx.server,
+				workingLimits: workingAccountLimits,
+				planned:       selCtx.planned,
+				fromStatus:    ntpdb.ServerScoresStatusTesting,
+				toStatus:      ntpdb.ServerScoresStatusActive,
+				reason:        selCtx.promotionReason("promotion to active", ntpdb.ServerScoresStatusActive, false),
+				kind:          promotionFill,
+				budget:        selCtx.budget,
 			}
 
 			if result := sl.attemptPromotion(req); result.success {
@@ -430,6 +428,11 @@ func (sl *Selector) applyRule3TestingToActivePromotion(
 				workingTestingCount += result.testingIncrement
 				promoted++
 			}
+		}
+
+		if selCtx.emergencyOverride && promoted == 0 && len(testingMonitors) > 0 {
+			sl.log.WarnContext(ctx, "emergency: no testing monitor could be promoted to active (constraints, samples, health or budget)",
+				"testingMonitors", len(testingMonitors))
 		}
 	}
 
@@ -528,17 +531,15 @@ func (sl *Selector) applyRule5CandidateToTestingPromotion(
 			}
 
 			req := promotionRequest{
-				monitor:           &em.monitor,
-				server:            selCtx.server,
-				workingLimits:     workingAccountLimits,
-				planned:           selCtx.planned,
-				emergencyOverride: selCtx.emergencyOverride,
-				fromStatus:        ntpdb.ServerScoresStatusCandidate,
-				toStatus:          ntpdb.ServerScoresStatusTesting,
-				baseReason:        "candidate to testing",
-				emergencyReason:   getEmergencyReason("candidate to testing", ntpdb.ServerScoresStatusTesting, false),
-				kind:              promotionFill,
-				budget:            selCtx.budget,
+				monitor:       &em.monitor,
+				server:        selCtx.server,
+				workingLimits: workingAccountLimits,
+				planned:       selCtx.planned,
+				fromStatus:    ntpdb.ServerScoresStatusCandidate,
+				toStatus:      ntpdb.ServerScoresStatusTesting,
+				reason:        selCtx.promotionReason("candidate to testing", ntpdb.ServerScoresStatusTesting, false),
+				kind:          promotionFill,
+				budget:        selCtx.budget,
 			}
 
 			if result := sl.attemptPromotion(req); result.success {
@@ -719,17 +720,15 @@ func (sl *Selector) applyRule6BootstrapPromotion(
 				}
 
 				req := promotionRequest{
-					monitor:           &em.monitor,
-					server:            selCtx.server,
-					workingLimits:     workingAccountLimits,
-					planned:           selCtx.planned,
-					emergencyOverride: selCtx.emergencyOverride,
-					fromStatus:        ntpdb.ServerScoresStatusCandidate,
-					toStatus:          ntpdb.ServerScoresStatusTesting,
-					baseReason:        baseReason,
-					emergencyReason:   getEmergencyReason(baseReason, ntpdb.ServerScoresStatusTesting, true),
-					kind:              promotionFill,
-					budget:            selCtx.budget,
+					monitor:       &em.monitor,
+					server:        selCtx.server,
+					workingLimits: workingAccountLimits,
+					planned:       selCtx.planned,
+					fromStatus:    ntpdb.ServerScoresStatusCandidate,
+					toStatus:      ntpdb.ServerScoresStatusTesting,
+					reason:        selCtx.promotionReason(baseReason, ntpdb.ServerScoresStatusTesting, true),
+					kind:          promotionFill,
+					budget:        selCtx.budget,
 				}
 
 				if result := sl.attemptPromotion(req); result.success {
@@ -1042,16 +1041,22 @@ func (sl *Selector) applySelectionRules(
 		budget:            budget,
 	}
 
+	// record adds a rule's changes to the review and to selCtx.planned, so
+	// the rules after it check their promotions against them.
 	var allChanges []statusChange
+	record := func(changes []statusChange) {
+		allChanges = append(allChanges, changes...)
+		selCtx.planned.apply(changes)
+	}
 
 	// Rule 1 (Immediate Blocking): Remove monitors that should be blocked immediately
 	rule1Changes := sl.applyRule1ImmediateBlocking(ctx, selCtx, activeMonitors, testingMonitors)
-	allChanges = append(allChanges, rule1Changes...)
+	record(rule1Changes)
 	state = sl.updateWorkingCountsForChanges(state, rule1Changes)
 
 	// Rule 2 (Gradual Constraint Removal): Gradual removal of candidateOut monitors
 	rule2Changes := sl.applyRule2GradualConstraintRemoval(ctx, selCtx, activeMonitors, testingMonitors, len(activeMonitors))
-	allChanges = append(allChanges, rule2Changes...)
+	record(rule2Changes)
 	state = sl.updateWorkingCountsForChanges(state, rule2Changes)
 
 	// Count demotions so far for Rule 1.5
@@ -1064,7 +1069,7 @@ func (sl *Selector) applySelectionRules(
 
 	// Rule 1.5 (Active Excess Demotion): Demote excess healthy active monitors when over target
 	rule1_5Result := sl.applyRule1_5ActiveExcessDemotion(ctx, selCtx, activeMonitors, state.activeCount, state.testingCount, demotionsSoFar)
-	allChanges = append(allChanges, rule1_5Result.changes...)
+	record(rule1_5Result.changes)
 	state.activeCount = rule1_5Result.activeCount
 	state.testingCount = rule1_5Result.testingCount
 
@@ -1076,7 +1081,7 @@ func (sl *Selector) applySelectionRules(
 		slog.Int("testing_count", state.testingCount),
 	)
 	rule3Result := sl.applyRule3TestingToActivePromotion(ctx, selCtx, testingMonitors, activeMonitors, workingAccountLimits, state.activeCount, state.testingCount)
-	allChanges = append(allChanges, rule3Result.changes...)
+	record(rule3Result.changes)
 	state.activeCount = rule3Result.activeCount
 	state.testingCount = rule3Result.testingCount
 
@@ -1098,22 +1103,22 @@ func (sl *Selector) applySelectionRules(
 		slog.Int("testing", len(testingMonitors)),
 	)
 	rule5Result := sl.applyRule5CandidateToTestingPromotion(ctx, selCtx, candidateMonitors, testingMonitors, workingAccountLimits, state.activeCount, state.testingCount)
-	allChanges = append(allChanges, rule5Result.changes...)
+	record(rule5Result.changes)
 	state.testingCount = rule5Result.testingCount
 
 	// Rule 2.5 (Testing Pool Management): Demote excess testing monitors based on dynamic target
 	rule2_5Result := sl.applyRule2_5TestingPoolManagement(ctx, selCtx, testingMonitors, state.activeCount, state.testingCount, allChanges)
-	allChanges = append(allChanges, rule2_5Result.changes...)
+	record(rule2_5Result.changes)
 	state.testingCount = rule2_5Result.testingCount
 
 	// Rule 7 (Constraint Resolution): Check paused monitors for constraint resolution
 	rule7Changes := sl.applyRule7ConstraintResolution(ctx, selCtx, pausedMonitors)
-	allChanges = append(allChanges, rule7Changes...)
+	record(rule7Changes)
 
 	// Rule 6 (Bootstrap Promotion): Bootstrap case - if no testing monitors exist, promote candidates.
 	// Candidates Rule 5 already promoted are left out so they aren't promoted twice.
 	rule6Result := sl.applyRule6BootstrapPromotion(ctx, selCtx, testingMonitors, withoutChanged(candidateMonitors, allChanges), workingAccountLimits, state.activeCount, state.testingCount)
-	allChanges = append(allChanges, rule6Result.changes...)
+	record(rule6Result.changes)
 	state.testingCount = rule6Result.testingCount
 
 	// Rule 8 (Out-of-Order Optimization): Handle out-of-order situations (disabled)
@@ -1553,17 +1558,15 @@ func (sl *Selector) attemptPerformanceReplacement(
 
 			// Now test if the replacer can be promoted with the updated limits
 			replacerReq := promotionRequest{
-				monitor:           &replacerMonitor.monitor,
-				server:            selCtx.server,
-				workingLimits:     tempWorkingLimits,
-				planned:           selCtx.planned,
-				emergencyOverride: selCtx.emergencyOverride,
-				fromStatus:        replacerFromStatus,
-				toStatus:          replacerToStatus,
-				baseReason:        replacerPromoteReason,
-				emergencyReason:   getEmergencyReason(replacerPromoteReason, replacerToStatus, false),
-				kind:              kind,
-				budget:            selCtx.budget,
+				monitor:       &replacerMonitor.monitor,
+				server:        selCtx.server,
+				workingLimits: tempWorkingLimits,
+				planned:       selCtx.planned,
+				fromStatus:    replacerFromStatus,
+				toStatus:      replacerToStatus,
+				reason:        selCtx.promotionReason(replacerPromoteReason, replacerToStatus, false),
+				kind:          kind,
+				budget:        selCtx.budget,
 			}
 
 			if promotionResult := sl.attemptPromotion(replacerReq); promotionResult.success {
@@ -1581,7 +1584,8 @@ func (sl *Selector) attemptPerformanceReplacement(
 					reason:     replacerPromoteReason,
 				})
 
-				// Update working limits for future iterations
+				// Update working limits and statuses for future iterations
+				selCtx.planned.setStatus(targetMonitor.monitor.ID, targetToStatus)
 				sl.updateAccountLimitsForPromotion(workingAccountLimits, &targetMonitor.monitor,
 					targetFromStatus, targetToStatus)
 				sl.updateAccountLimitsForPromotion(workingAccountLimits, &replacerMonitor.monitor,

@@ -176,15 +176,13 @@ func TestAttemptPromotion(t *testing.T) {
 		{
 			name: "successful_candidate_to_testing",
 			req: promotionRequest{
-				monitor:           monitor,
-				server:            server,
-				workingLimits:     workingLimits,
-				emergencyOverride: false,
-				fromStatus:        ntpdb.ServerScoresStatusCandidate,
-				toStatus:          ntpdb.ServerScoresStatusTesting,
-				baseReason:        "candidate to testing",
-				emergencyReason:   "emergency promotion to testing: zero active monitors",
-				budget:            unlimitedBudget(),
+				monitor:       monitor,
+				server:        server,
+				workingLimits: workingLimits,
+				fromStatus:    ntpdb.ServerScoresStatusCandidate,
+				toStatus:      ntpdb.ServerScoresStatusTesting,
+				reason:        "candidate to testing",
+				budget:        unlimitedBudget(),
 			},
 			expected: promotionResult{
 				success:          true,
@@ -195,39 +193,18 @@ func TestAttemptPromotion(t *testing.T) {
 		{
 			name: "successful_testing_to_active",
 			req: promotionRequest{
-				monitor:           monitor,
-				server:            server,
-				workingLimits:     workingLimits,
-				emergencyOverride: false,
-				fromStatus:        ntpdb.ServerScoresStatusTesting,
-				toStatus:          ntpdb.ServerScoresStatusActive,
-				baseReason:        "promotion to active",
-				emergencyReason:   "emergency promotion: zero active monitors",
-				budget:            unlimitedBudget(),
+				monitor:       monitor,
+				server:        server,
+				workingLimits: workingLimits,
+				fromStatus:    ntpdb.ServerScoresStatusTesting,
+				toStatus:      ntpdb.ServerScoresStatusActive,
+				reason:        "promotion to active",
+				budget:        unlimitedBudget(),
 			},
 			expected: promotionResult{
 				success:          true,
 				activeIncrement:  1,
 				testingIncrement: -1,
-			},
-		},
-		{
-			name: "emergency_override_uses_emergency_reason",
-			req: promotionRequest{
-				monitor:           monitor,
-				server:            server,
-				workingLimits:     workingLimits,
-				emergencyOverride: true,
-				fromStatus:        ntpdb.ServerScoresStatusCandidate,
-				toStatus:          ntpdb.ServerScoresStatusTesting,
-				baseReason:        "candidate to testing",
-				emergencyReason:   "emergency promotion to testing: zero active monitors",
-				budget:            unlimitedBudget(),
-			},
-			expected: promotionResult{
-				success:          true,
-				activeIncrement:  0,
-				testingIncrement: 1,
 			},
 		},
 	}
@@ -255,12 +232,8 @@ func TestAttemptPromotion(t *testing.T) {
 					t.Error("Expected change to be non-nil for successful promotion")
 				} else {
 					// Check reason selection
-					expectedReason := tt.req.baseReason
-					if tt.req.emergencyOverride {
-						expectedReason = tt.req.emergencyReason
-					}
-					if result.change.reason != expectedReason {
-						t.Errorf("Expected reason=%q, got %q", expectedReason, result.change.reason)
+					if result.change.reason != tt.req.reason {
+						t.Errorf("Expected reason=%q, got %q", tt.req.reason, result.change.reason)
 					}
 
 					// Check status change
@@ -281,4 +254,17 @@ func TestAttemptPromotion(t *testing.T) {
 // Helper function for creating int64 pointers
 func int64Ptr(val int64) *int64 {
 	return &val
+}
+
+// A server with no active monitors gets the emergency variant of a reason.
+func TestPromotionReason(t *testing.T) {
+	const base = "candidate to testing"
+	to := ntpdb.ServerScoresStatusTesting
+	if got := (selectionContext{}).promotionReason(base, to, false); got != base {
+		t.Errorf("reason = %q, want %q", got, base)
+	}
+	want := getEmergencyReason(base, to, true)
+	if got := (selectionContext{emergencyOverride: true}).promotionReason(base, to, true); got != want {
+		t.Errorf("emergency reason = %q, want %q", got, want)
+	}
 }

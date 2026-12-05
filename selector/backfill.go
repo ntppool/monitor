@@ -74,10 +74,10 @@ func newSpreadCaps(rows []evaluatedMonitor, limits map[int64]*accountLimit) *spr
 	return c
 }
 
-// networkKey is the diversity network of the row's IP (diversityPrefix). A
-// row without a usable IP has none, as in checkNetworkDiversityConstraint.
-func networkKey(em evaluatedMonitor) (netip.Prefix, bool) {
-	addr, err := netip.ParseAddr(em.monitor.IP)
+// networkKey is the diversity network of ip (diversityPrefix). An empty or
+// unusable IP has none, as in checkNetworkDiversityConstraint.
+func networkKey(ip string) (netip.Prefix, bool) {
+	addr, err := netip.ParseAddr(ip)
 	if err != nil {
 		return netip.Prefix{}, false
 	}
@@ -101,7 +101,7 @@ func (c *spreadCaps) accountCap(accountID int64) int {
 // check reports which caps refuse the row; a row neither refuses can be
 // picked.
 func (c *spreadCaps) check(em evaluatedMonitor) (network, account bool) {
-	if key, has := networkKey(em); has && c.networks[key] {
+	if key, has := networkKey(em.monitor.IP); has && c.networks[key] {
 		network = true
 	}
 	if id := em.monitor.AccountID; id != nil && c.accounts[*id] >= c.accountCap(*id) {
@@ -112,7 +112,7 @@ func (c *spreadCaps) check(em evaluatedMonitor) (network, account bool) {
 
 // add counts the row.
 func (c *spreadCaps) add(em evaluatedMonitor) {
-	if key, has := networkKey(em); has {
+	if key, has := networkKey(em.monitor.IP); has {
 		c.networks[key] = true
 	}
 	if id := em.monitor.AccountID; id != nil {

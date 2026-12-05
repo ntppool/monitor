@@ -9,11 +9,13 @@ import (
 )
 
 // plannedRows holds every row of a server with the status it has after the
-// promotions planned so far in the review. The constraint checks of the
-// rules read it, so a promotion sees the ones planned before it: two
+// changes planned so far in the review. The constraint checks of the rules
+// read it, so a promotion sees the changes planned before it: two
 // candidates in the same diversity network aren't both promoted in one
-// review. Demotions aren't applied, so a row demoted in the review still
-// counts with its old status until the next review.
+// review, and a row demoted earlier in the review no longer blocks one.
+// applySelectionRules applies each rule's changes after the rule;
+// attemptPromotion and the swaps also record theirs at once, for the checks
+// later in the same rule.
 type plannedRows []monitorCandidate
 
 // newPlannedRows returns the rows of evaluated as they are at the start of
@@ -24,6 +26,13 @@ func newPlannedRows(evaluated []evaluatedMonitor) plannedRows {
 		rows[i] = em.monitor
 	}
 	return rows
+}
+
+// apply records planned status changes.
+func (p plannedRows) apply(changes []statusChange) {
+	for _, c := range changes {
+		p.setStatus(c.monitorID, c.toStatus)
+	}
 }
 
 // setStatus records a planned status change of the row of monitor id.
@@ -38,17 +47,15 @@ func (p plannedRows) setStatus(id int64, status ntpdb.ServerScoresStatus) {
 
 // promotionRequest represents all data needed for a monitor promotion attempt
 type promotionRequest struct {
-	monitor           *monitorCandidate
-	server            *serverInfo
-	workingLimits     map[int64]*accountLimit
-	planned           plannedRows
-	emergencyOverride bool
-	fromStatus        ntpdb.ServerScoresStatus
-	toStatus          ntpdb.ServerScoresStatus
-	baseReason        string
-	emergencyReason   string
-	kind              promotionKind
-	budget            *promotionBudget
+	monitor       *monitorCandidate
+	server        *serverInfo
+	workingLimits map[int64]*accountLimit
+	planned       plannedRows
+	fromStatus    ntpdb.ServerScoresStatus
+	toStatus      ntpdb.ServerScoresStatus
+	reason        string // see selectionContext.promotionReason
+	kind          promotionKind
+	budget        *promotionBudget
 }
 
 // promotionResult represents the outcome of a promotion attempt
@@ -85,16 +92,11 @@ func (sl *Selector) attemptPromotion(req promotionRequest) promotionResult {
 	req.budget.record(req.toStatus)
 	req.planned.setStatus(req.monitor.ID, req.toStatus)
 
-	reason := req.baseReason
-	if req.emergencyOverride {
-		reason = req.emergencyReason
-	}
-
 	change := statusChange{
 		monitorID:  req.monitor.ID,
 		fromStatus: req.fromStatus,
 		toStatus:   req.toStatus,
-		reason:     reason,
+		reason:     req.reason,
 	}
 
 	// Update working account limits
@@ -162,6 +164,15 @@ func statusAfter(changes []statusChange) func(evaluatedMonitor) ntpdb.ServerScor
 		}
 		return em.monitor.ServerStatus
 	}
+}
+
+// promotionReason is the reason of a promotion: base, or on a server with no
+// active monitors its emergency variant (getEmergencyReason).
+func (c selectionContext) promotionReason(base string, to ntpdb.ServerScoresStatus, bootstrap bool) string {
+	if c.emergencyOverride {
+		return getEmergencyReason(base, to, bootstrap)
+	}
+	return base
 }
 
 // getEmergencyReason returns the appropriate emergency reason text
