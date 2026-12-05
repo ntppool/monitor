@@ -34,7 +34,11 @@ type LocalCheckResult struct {
 var localChecks = struct {
 	sync.RWMutex
 	byIPVersion map[string]map[string]LocalCheckResult
-}{byIPVersion: make(map[string]map[string]LocalCheckResult)}
+	paused      map[string]int64
+}{
+	byIPVersion: make(map[string]map[string]LocalCheckResult),
+	paused:      make(map[string]int64),
+}
 
 // SetLocalCheckResults replaces the observations for one IP family.
 // The caller gives up ownership of results.
@@ -42,6 +46,24 @@ func SetLocalCheckResults(ipVersion string, results map[string]LocalCheckResult)
 	localChecks.Lock()
 	defer localChecks.Unlock()
 	localChecks.byIPVersion[ipVersion] = results
+}
+
+// SetLocalCheckPaused records whether the local check is blocking polling.
+func SetLocalCheckPaused(ipVersion string, paused bool) {
+	localChecks.Lock()
+	defer localChecks.Unlock()
+	var state int64
+	if paused {
+		state = 1
+	}
+	localChecks.paused[ipVersion] = state
+}
+
+// ClearLocalCheckPaused stops reporting the state when polling is inactive.
+func ClearLocalCheckPaused(ipVersion string) {
+	localChecks.Lock()
+	defer localChecks.Unlock()
+	delete(localChecks.paused, ipVersion)
 }
 
 // InitInstruments initializes all metric instruments for the client.
@@ -71,6 +93,12 @@ func initializeInstruments() error {
 		log.ErrorContext(context.Background(), "failed to create LocalCheckTime gauge", "err", err)
 		return err
 	}
+	localCheckPaused, err := meter.Int64ObservableGauge("monitor.local_check_paused",
+		metric.WithDescription("Local NTP check is blocking server polling (1=paused, 0=allowed)"))
+	if err != nil {
+		log.ErrorContext(context.Background(), "failed to create local check pause gauge", "err", err)
+		return err
+	}
 	// Observable gauges export only the current host set. Synchronous gauges
 	// with cumulative temporality keep exporting old values for removed hosts.
 	_, err = meter.RegisterCallback(func(_ context.Context, observer metric.Observer) error {
@@ -87,8 +115,11 @@ func initializeInstruments() error {
 				observer.ObserveInt64(localCheckTime, result.CheckTime.Unix(), attrs)
 			}
 		}
+		for ipVersion, paused := range localChecks.paused {
+			observer.ObserveInt64(localCheckPaused, paused, metric.WithAttributes(attribute.String("ip_version", ipVersion)))
+		}
 		return nil
-	}, localCheckUp, localCheckTime)
+	}, localCheckUp, localCheckTime, localCheckPaused)
 	if err != nil {
 		return err
 	}

@@ -435,6 +435,27 @@ func TestPollLoop(t *testing.T) {
 	}
 }
 
+func TestPollLoopReportsLocalCheckPauseAndRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := &fakeLoop{now: t0, clockOK: []bool{false, true}, cancel: cancel}
+	loop := f.loop(false)
+	loop.reportLocalCheckPause = func(paused bool) {
+		if paused {
+			f.events = append(f.events, "reported pause")
+		} else {
+			f.events = append(f.events, "reported recovery")
+		}
+	}
+	if err := loop.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"gate", "clock-wait", "reported pause", "gate", "reported recovery", "batch"}
+	if !slices.Equal(f.events, want) {
+		t.Errorf("events = %v, want %v", f.events, want)
+	}
+}
+
 func TestPollLoopOnceErrorEpisodeExpires(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

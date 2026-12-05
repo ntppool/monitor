@@ -234,9 +234,10 @@ type pollLoop struct {
 	// gates waits while the family is inactive or MQTT takeover backoff
 	// is active. paused reports whether it waited; ok is false when ctx
 	// ended.
-	gates   func(ctx context.Context) (paused, ok bool)
-	localOK localClock
-	batch   func(ctx context.Context, onPollStart func(time.Time)) (pollResult, error)
+	gates                 func(ctx context.Context) (paused, ok bool)
+	localOK               localClock
+	reportLocalCheckPause func(paused bool)
+	batch                 func(ctx context.Context, onPollStart func(time.Time)) (pollResult, error)
 }
 
 func (p *pollLoop) run(ctx context.Context) error {
@@ -255,7 +256,11 @@ func (p *pollLoop) run(ctx context.Context) error {
 			continue
 		}
 
-		if !p.localOK.Check(ctx) {
+		localOK := p.localOK.Check(ctx)
+		if p.reportLocalCheckPause != nil {
+			p.reportLocalCheckPause(!localOK)
+		}
+		if !localOK {
 			wait := p.localOK.NextCheckIn()
 			p.log.WarnContext(ctx, "local clock might not be okay", "waiting", wait.Round(time.Second).String())
 			if !p.sleepUntil(ctx, p.now().Add(wait)) {

@@ -390,6 +390,8 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		ipVersion = "ipv4"
 	}
 
+	clearLocalCheckPause := func() {}
+
 	loop := &pollLoop{
 		log:      log,
 		once:     cmd.Once,
@@ -406,7 +408,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		now:        time.Now,
 		sleepUntil: sleepUntil,
 		gates: func(ctx context.Context) (bool, bool) {
-			return cmd.pollGates(ctx, ipc, appConfig, takeoverState, log)
+			return cmd.pollGates(ctx, ipc, appConfig, takeoverState, log, clearLocalCheckPause)
 		},
 		localOK: localOK,
 		batch: func(ctx context.Context, onPollStart func(time.Time)) (pollResult, error) {
@@ -423,6 +425,13 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 			return result, err
 		},
 	}
+	if !cmd.Once {
+		// Match the v4/v6 labels on the per-host local check metrics.
+		family := strings.TrimPrefix(ipVersion, "ip")
+		clearLocalCheckPause = func() { metrics.ClearLocalCheckPaused(family) }
+		defer clearLocalCheckPause()
+		loop.reportLocalCheckPause = func(paused bool) { metrics.SetLocalCheckPaused(family, paused) }
+	}
 
 	return loop.run(ctx)
 }
@@ -430,8 +439,8 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 // pollGates waits while the protocol is inactive or another client holds
 // our MQTT session. It reports whether it waited, and false for ok when
 // ctx ended.
-func (cmd *monitorCmd) pollGates(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, log *slog.Logger) (paused, ok bool) {
-	paused, ok = cmd.waitForProtocolActivation(ctx, ipc, appConfig, log)
+func (cmd *monitorCmd) pollGates(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, log *slog.Logger, onWait func()) (paused, ok bool) {
+	paused, ok = cmd.waitForProtocolActivation(ctx, ipc, appConfig, log, onWait)
 	if !ok {
 		return paused, false
 	}
@@ -439,6 +448,7 @@ func (cmd *monitorCmd) pollGates(ctx context.Context, ipc config.IPConfig, appCo
 	// While another client appears to hold our MQTT session, submitting
 	// NTP results would duplicate that client's work.
 	if takeoverState.InBackoff() {
+		onWait()
 		log.WarnContext(ctx, "pausing NTP work: MQTT session takeover backoff active")
 		if err := takeoverState.WaitRecovered(ctx); err != nil {
 			return true, false
@@ -665,7 +675,7 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 
 // waitForProtocolActivation waits until the protocol is live. It reports
 // whether it had to wait, and false for ok when ctx ended.
-func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, log *slog.Logger) (waited, ok bool) {
+func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, log *slog.Logger, onWait func()) (waited, ok bool) {
 	// Check current status
 	var currentIpc config.IPConfig
 	if ipc.IP.Is4() {
@@ -679,6 +689,7 @@ func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config
 		return false, true
 	}
 
+	onWait()
 	log.InfoContext(ctx, "protocol is inactive, waiting for activation")
 
 	// Wait for config changes instead of polling
