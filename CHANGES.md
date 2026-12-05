@@ -20,6 +20,8 @@
 - Neither a backfill batch nor the single trial start takes the row of a monitor whose candidate row on the server moved to `reserve` within `trial_every`. A monitor whose trial just ended isn't picked again at once.
 - Fix: when more candidates had too few samples than trial rule 2 can move in one review (20), it moved the best ranked of them to `reserve` first. It now moves the worst ranked first, and the better ranked ones wait for a later review.
 - Fix: two candidates in the same diversity network (/20 for IPv4, /44 for IPv6) could both be promoted to testing in one review. The next review found them in conflict with each other and moved both back to candidate. That used two of the server's three daily promotions into testing and could leave it without testing monitors for most of a day. A promotion now sees the promotions made before it in the same review.
+- When two active or testing monitors are in the same diversity network, only the worse one is demoted; before, both were. An active monitor keeps its place over a testing one. This is how account limits already work.
+- A server with no active monitors no longer gets promotions that break a constraint (network, account, account limit, diversity). The next review demoted such a monitor again, so the server cycled between promoting and demoting the same monitors without gaining one.
 
 ## v4.3.1
 

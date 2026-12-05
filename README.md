@@ -73,7 +73,6 @@ New monitors are initially assigned `candidate` status and promoted by the selec
 ### Key Features
 - **Constraint validation** - Prevents monitors from same network/account
 - **Gradual state transitions** - Safe promotion/demotion to maintain service stability
-- **Emergency override** - System can recover from zero monitors by bypassing constraints
 - **Dynamic capacity management** - Testing pool size adjusts based on active monitor availability
 
 ## Documentation

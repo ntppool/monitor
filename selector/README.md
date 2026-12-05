@@ -28,7 +28,7 @@ Monitor status changes applied by the selector.
 - `active-testing swap (promote)`, `active-testing swap (demote)`
 - `gradual removal (health or constraints)`, `blocked by constraints or global status`
 - `excess active demotion`, `excess testing monitors`
-- `bootstrap: promoting healthy candidate` and the `emergency promotion` variants
+- `bootstrap: promoting healthy candidate`, and the `emergency promotion` variants for promotions on a server with no active monitors (these pass the same constraint checks)
 
 #### `selector_promotions_limited_total`
 **Type**: Counter
@@ -51,7 +51,7 @@ constraint violation.
 - `network_same_subnet` - Monitor and server in same /24 (IPv4) or /48 (IPv6) subnet
 - `account` - Monitor and server belong to the same account
 - `limit` - Account has exceeded per-server monitor limit
-- `network_diversity` - Multiple monitors in same /20 (IPv4) or /44 (IPv6) network
+- `network_diversity` - Multiple active or testing monitors in same /20 (IPv4) or /44 (IPv6) network. Only the rows after the first are in violation: active rows rank before testing rows, and within a status the better ranked row stays.
 
 ### Per-Monitor Assignments
 

@@ -388,7 +388,7 @@ func (sl *Selector) applyRule3TestingToActivePromotion(
 		promoted := 0
 
 		if selCtx.emergencyOverride {
-			sl.log.WarnContext(ctx, "emergency override: zero active monitors, ignoring constraints for promotion",
+			sl.log.WarnContext(ctx, "emergency: zero active monitors",
 				"testingMonitors", len(testingMonitors))
 		}
 

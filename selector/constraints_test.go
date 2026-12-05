@@ -2,6 +2,7 @@ package selector
 
 import (
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -267,85 +268,35 @@ func TestCanPromoteToTestingEmergencyOverride(t *testing.T) {
 	}
 
 	tests := []struct {
-		name              string
-		monitor           *monitorCandidate
-		server            *serverInfo
-		accountLimits     map[int64]*accountLimit
-		others            []monitorCandidate
-		emergencyOverride bool
-		wantPromote       bool
+		name          string
+		monitor       *monitorCandidate
+		server        *serverInfo
+		accountLimits map[int64]*accountLimit
+		others        []monitorCandidate
+		wantPromote   bool
 	}{
 		{
-			name:    "emergency_override_bypasses_account_limit",
-			monitor: createMonitor(1, 1, "10.0.0.1", ntpdb.MonitorsStatusActive, ntpdb.ServerScoresStatusCandidate),
-			server:  createServer(1, 2, "192.168.1.1"),
-			accountLimits: map[int64]*accountLimit{
-				1: {AccountID: 1, MaxPerServer: 2, ActiveCount: 0, TestingCount: 3}, // Testing limit exceeded
-			},
-			others:            []monitorCandidate{},
-			emergencyOverride: true,
-			wantPromote:       true,
-		},
-		{
-			name:    "emergency_override_bypasses_network_constraint",
-			monitor: createMonitor(1, 1, "192.168.1.10", ntpdb.MonitorsStatusActive, ntpdb.ServerScoresStatusCandidate),
-			server:  createServer(1, 2, "10.0.0.1"),
-			accountLimits: map[int64]*accountLimit{
-				1: {AccountID: 1, MaxPerServer: 5, ActiveCount: 0, TestingCount: 0},
-			},
-			others: []monitorCandidate{
-				{
-					ID:           2,
-					AccountID:    ptr(int64(2)),
-					IP:           "192.168.1.20", // Same /24 subnet
-					ServerStatus: ntpdb.ServerScoresStatusTesting,
-				},
-			},
-			emergencyOverride: true,
-			wantPromote:       true,
-		},
-		{
-			name:    "emergency_override_bypasses_account_conflict",
-			monitor: createMonitor(1, 1, "10.0.0.1", ntpdb.MonitorsStatusActive, ntpdb.ServerScoresStatusCandidate),
-			server:  createServer(1, 2, "192.168.1.1"),
-			accountLimits: map[int64]*accountLimit{
-				1: {AccountID: 1, MaxPerServer: 5, ActiveCount: 0, TestingCount: 0},
-			},
-			others: []monitorCandidate{
-				{
-					ID:           2,
-					AccountID:    ptr(int64(1)), // Same account
-					IP:           "10.0.0.2",
-					ServerStatus: ntpdb.ServerScoresStatusTesting,
-				},
-			},
-			emergencyOverride: true,
-			wantPromote:       true,
-		},
-		{
-			name:    "emergency_override_still_requires_active_testing_global_status",
+			name:    "requires_active_or_testing_global_status",
 			monitor: createMonitor(1, 1, "10.0.0.1", ntpdb.MonitorsStatusPending, ntpdb.ServerScoresStatusCandidate),
 			server:  createServer(1, 2, "192.168.1.1"),
 			accountLimits: map[int64]*accountLimit{
 				1: {AccountID: 1, MaxPerServer: 5, ActiveCount: 0, TestingCount: 0},
 			},
-			others:            []monitorCandidate{},
-			emergencyOverride: true,
-			wantPromote:       false, // Global status is pending, not active/testing
+			others:      []monitorCandidate{},
+			wantPromote: false, // Global status is pending, not active/testing
 		},
 		{
-			name:    "no_emergency_account_limit_blocks_promotion",
+			name:    "account_limit_blocks_promotion",
 			monitor: createMonitor(1, 1, "10.0.0.1", ntpdb.MonitorsStatusActive, ntpdb.ServerScoresStatusCandidate),
 			server:  createServer(1, 2, "192.168.1.1"),
 			accountLimits: map[int64]*accountLimit{
 				1: {AccountID: 1, MaxPerServer: 2, ActiveCount: 0, TestingCount: 3}, // Testing limit exceeded
 			},
-			others:            []monitorCandidate{},
-			emergencyOverride: false,
-			wantPromote:       false,
+			others:      []monitorCandidate{},
+			wantPromote: false,
 		},
 		{
-			name:    "no_emergency_network_constraint_blocks_promotion",
+			name:    "network_diversity_blocks_promotion",
 			monitor: createMonitor(1, 1, "192.168.1.10", ntpdb.MonitorsStatusActive, ntpdb.ServerScoresStatusCandidate),
 			server:  createServer(1, 2, "10.0.0.1"),
 			accountLimits: map[int64]*accountLimit{
@@ -359,8 +310,7 @@ func TestCanPromoteToTestingEmergencyOverride(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusTesting,
 				},
 			},
-			emergencyOverride: false,
-			wantPromote:       false,
+			wantPromote: false,
 		},
 		{
 			name:    "normal_promotion_without_constraints",
@@ -369,12 +319,11 @@ func TestCanPromoteToTestingEmergencyOverride(t *testing.T) {
 			accountLimits: map[int64]*accountLimit{
 				1: {AccountID: 1, MaxPerServer: 5, ActiveCount: 0, TestingCount: 0},
 			},
-			others:            []monitorCandidate{},
-			emergencyOverride: false,
-			wantPromote:       true,
+			others:      []monitorCandidate{},
+			wantPromote: true,
 		},
 		{
-			name:    "emergency_with_multiple_constraint_violations",
+			name:    "multiple_constraint_violations_block_promotion",
 			monitor: createMonitor(1, 1, "192.168.1.10", ntpdb.MonitorsStatusActive, ntpdb.ServerScoresStatusCandidate),
 			server:  createServer(1, 1, "10.0.0.1"), // Same account as monitor
 			accountLimits: map[int64]*accountLimit{
@@ -388,14 +337,13 @@ func TestCanPromoteToTestingEmergencyOverride(t *testing.T) {
 					ServerStatus: ntpdb.ServerScoresStatusTesting,
 				},
 			},
-			emergencyOverride: true,
-			wantPromote:       true, // Emergency override bypasses all constraints
+			wantPromote: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotPromote := sl.canPromoteToTesting(tt.monitor, tt.server, tt.accountLimits, tt.others, tt.emergencyOverride)
+			gotPromote := sl.canPromoteToTesting(tt.monitor, tt.server, tt.accountLimits, tt.others)
 			if gotPromote != tt.wantPromote {
 				t.Errorf("canPromoteToTesting() = %v, want %v", gotPromote, tt.wantPromote)
 			}
@@ -666,6 +614,82 @@ func TestCheckConstraintResolution(t *testing.T) {
 			got := sl.checkConstraintResolution(tt.monitor, tt.server, nil)
 			if got != tt.wantResolved {
 				t.Errorf("checkConstraintResolution() = %v, want %v", got, tt.wantResolved)
+			}
+		})
+	}
+}
+
+// Of the active and testing rows in one diversity network only the first
+// keeps its place: active rows before testing rows, and within a status the
+// order of the rows (best first).
+func TestCheckNetworkDiversityIterative(t *testing.T) {
+	const (
+		active    = ntpdb.ServerScoresStatusActive
+		testing_  = ntpdb.ServerScoresStatusTesting
+		candidate = ntpdb.ServerScoresStatusCandidate
+	)
+	row := func(id int64, status ntpdb.ServerScoresStatus, ip string) monitorCandidate {
+		return monitorCandidate{ID: id, ServerStatus: status, IP: ip}
+	}
+
+	tests := []struct {
+		name string
+		rows []monitorCandidate
+		want []int64
+	}{
+		{
+			name: "testing pair loses the second",
+			rows: []monitorCandidate{row(10, testing_, "192.0.2.10"), row(11, testing_, "192.0.2.11")},
+			want: []int64{11},
+		},
+		{
+			name: "active pair loses the second",
+			rows: []monitorCandidate{row(10, active, "192.0.2.10"), row(11, active, "192.0.2.11")},
+			want: []int64{11},
+		},
+		{
+			name: "active keeps its place over a better ranked testing row",
+			rows: []monitorCandidate{row(10, testing_, "192.0.2.10"), row(11, active, "192.0.2.11")},
+			want: []int64{10},
+		},
+		{
+			name: "three in one network keep one",
+			rows: []monitorCandidate{row(10, testing_, "192.0.2.10"), row(11, testing_, "192.0.2.11"), row(12, active, "192.0.2.12")},
+			want: []int64{10, 11},
+		},
+		{
+			name: "candidates are not checked",
+			rows: []monitorCandidate{row(10, active, "192.0.2.10"), row(11, candidate, "192.0.2.11")},
+		},
+		{
+			name: "different /20s",
+			rows: []monitorCandidate{row(10, active, "198.18.0.10"), row(11, testing_, "198.18.16.10")},
+		},
+		{
+			name: "ipv6 in one /44",
+			rows: []monitorCandidate{row(10, testing_, "2001:db8:10::1"), row(11, testing_, "2001:db8:1f::1"), row(12, testing_, "2001:db8:20::1")},
+			want: []int64{11},
+		},
+		{
+			name: "rows without an ip are not checked",
+			rows: []monitorCandidate{row(10, active, ""), row(11, active, "")},
+		},
+	}
+
+	sl := &Selector{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := sl.checkNetworkDiversityIterative(tt.rows)
+			var got []int64
+			for id, v := range violations {
+				if v.Type != violationNetworkDiversity {
+					t.Errorf("monitor %d violation type %q, want %q", id, v.Type, violationNetworkDiversity)
+				}
+				got = append(got, id)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("flagged %v, want %v", got, tt.want)
 			}
 		})
 	}

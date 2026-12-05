@@ -507,13 +507,13 @@ func (sl *Selector) checkAccountConstraintsIterative(
 	return violations
 }
 
-// checkNonAccountConstraints performs constraint validation excluding account limit checks
-// This is used in conjunction with checkAccountConstraintsIterative to avoid double-checking account limits
+// checkNonAccountConstraints checks a row against the server: same subnet
+// and same account. Account limits (checkAccountConstraintsIterative) and
+// network diversity (checkNetworkDiversityIterative) depend on the other
+// rows and are checked for all rows at once.
 func (sl *Selector) checkNonAccountConstraints(
 	monitor *monitorCandidate,
 	server *serverInfo,
-	others []monitorCandidate,
-	targetState ntpdb.ServerScoresStatus,
 ) *constraintViolation {
 	// Check network constraint (same subnet)
 	if err := sl.checkNetworkConstraint(monitor.IP, server.IP); err != nil {
@@ -553,24 +553,6 @@ func (sl *Selector) checkNonAccountConstraints(
 		}
 	}
 
-	// Check network diversity constraints
-	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, others, targetState); err != nil {
-		violation := &constraintViolation{
-			Type:    violationNetworkDiversity,
-			Details: err.Error(),
-		}
-		// If we have a stored violation of the same type, preserve the timestamp
-		if monitor.ConstraintViolationType != nil &&
-			*monitor.ConstraintViolationType == string(violationNetworkDiversity) &&
-			monitor.ConstraintViolationSince != nil {
-			violation.Since = *monitor.ConstraintViolationSince
-		} else {
-			violation.Since = time.Now()
-		}
-
-		return violation
-	}
-
 	return &constraintViolation{
 		Type: violationNone,
 	}
@@ -582,7 +564,6 @@ func (sl *Selector) canPromoteToActive(
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
 	others []monitorCandidate,
-	emergencyOverride bool,
 ) bool {
 	// Must be globally active to be promoted to server-active
 	if monitor.GlobalStatus != ntpdb.MonitorsStatusActive {
@@ -592,11 +573,6 @@ func (sl *Selector) canPromoteToActive(
 	// Check if healthy (if we have metrics)
 	if monitor.HasMetrics && !monitor.IsHealthy {
 		return false
-	}
-
-	// In emergency mode, skip constraint checking
-	if emergencyOverride {
-		return true
 	}
 
 	// Check constraints against active state specifically
@@ -610,17 +586,11 @@ func (sl *Selector) canPromoteToTesting(
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
 	others []monitorCandidate,
-	emergencyOverride bool,
 ) bool {
 	// Must be globally active or testing
 	if monitor.GlobalStatus != ntpdb.MonitorsStatusActive &&
 		monitor.GlobalStatus != ntpdb.MonitorsStatusTesting {
 		return false
-	}
-
-	// In emergency mode, skip constraint checking
-	if emergencyOverride {
-		return true
 	}
 
 	// Check constraints against testing state specifically
@@ -717,4 +687,56 @@ func (sl *Selector) checkConstraintResolution(
 	}
 
 	return false
+}
+
+// checkNetworkDiversityIterative finds the active and testing rows that share
+// a diversity network (/20 or /44) with a row ranked before them. Active rows
+// rank before testing rows, so a testing row doesn't push out an active one;
+// within a status the rows keep their order, best first as GetMonitorPriority
+// returns them. The first row in a network keeps its place and only the
+// others are flagged, so a pair loses one row, not both, as with
+// checkAccountConstraintsIterative.
+func (sl *Selector) checkNetworkDiversityIterative(monitors []monitorCandidate) map[int64]*constraintViolation {
+	violations := make(map[int64]*constraintViolation)
+	kept := make(map[netip.Prefix]*monitorCandidate)
+
+	for _, status := range []ntpdb.ServerScoresStatus{ntpdb.ServerScoresStatusActive, ntpdb.ServerScoresStatusTesting} {
+		for i := range monitors {
+			monitor := &monitors[i]
+			if monitor.ServerStatus != status || monitor.IP == "" {
+				continue
+			}
+			addr, err := netip.ParseAddr(monitor.IP)
+			if err != nil {
+				continue // Skip invalid IPs
+			}
+			prefix, err := diversityPrefix(addr)
+			if err != nil {
+				continue
+			}
+
+			first, taken := kept[prefix]
+			if !taken {
+				kept[prefix] = monitor
+				continue
+			}
+
+			violation := &constraintViolation{
+				Type: violationNetworkDiversity,
+				Details: fmt.Sprintf("monitor conflicts with %s monitor %d in same /%d network (%s)",
+					first.ServerStatus, first.ID, prefix.Bits(), prefix.String()),
+			}
+			// Preserve the timestamp of a stored violation of the same type
+			if monitor.ConstraintViolationType != nil &&
+				*monitor.ConstraintViolationType == string(violationNetworkDiversity) &&
+				monitor.ConstraintViolationSince != nil {
+				violation.Since = *monitor.ConstraintViolationSince
+			} else {
+				violation.Since = time.Now()
+			}
+			violations[monitor.ID] = violation
+		}
+	}
+
+	return violations
 }

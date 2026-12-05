@@ -372,7 +372,7 @@ func TestPromotionConstraintChecking(t *testing.T) {
 	var others []monitorCandidate
 
 	// Should be able to promote to active
-	canPromote := sl.canPromoteToActive(monitor, server, accountLimits, others, false)
+	canPromote := sl.canPromoteToActive(monitor, server, accountLimits, others)
 	if !canPromote {
 		// Add debug output
 		violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusActive, others)
@@ -384,7 +384,7 @@ func TestPromotionConstraintChecking(t *testing.T) {
 	emptyLimits := map[int64]*accountLimit{
 		1: {AccountID: 1, MaxPerServer: 2, ActiveCount: 0, TestingCount: 0},
 	}
-	canPromoteEmpty := sl.canPromoteToActive(monitor, server, emptyLimits, others, false)
+	canPromoteEmpty := sl.canPromoteToActive(monitor, server, emptyLimits, others)
 	if !canPromoteEmpty {
 		t.Error("Should be able to promote to active with no existing monitors")
 	}

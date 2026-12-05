@@ -684,3 +684,48 @@ func TestSelectionRulesNetworkDiversityWithinReview(t *testing.T) {
 		})
 	}
 }
+
+// With no active monitors the promotions still pass the constraint checks:
+// the next review demotes a row that breaks one, also with no active
+// monitors, so promoting it gains nothing.
+func TestSelectionRulesZeroActiveRespectsConstraints(t *testing.T) {
+	// candidate IPs, best first; candidate IDs start at 20, and each
+	// candidate is in its own account (accountLimitsFor)
+	ips := []string{
+		"198.18.0.10",  // 20: same account as the server
+		"192.0.2.10",   // 21
+		"192.0.2.11",   // 22: same /20 as 21
+		"203.0.113.10", // 23
+		"198.18.16.10", // 24
+		"198.18.32.10", // 25
+		"198.18.48.10", // 26
+		"198.18.64.10", // 27
+	}
+	var rows []evaluatedMonitor
+	for i, ip := range ips {
+		em := budgetScenario(0, 0, 1, 0, 50+i)[0]
+		em.monitor.ID = int64(20 + i)
+		em.monitor.AccountID = ptr(em.monitor.ID)
+		em.monitor.IP = ip
+		rows = append(rows, em)
+	}
+	server := &serverInfo{ID: 1982, AccountID: ptr(int64(20)), IP: "198.51.100.1", IPVersion: "v4"}
+
+	sl := &Selector{log: slog.Default()}
+	changes := sl.applySelectionRules(
+		context.Background(), rows, server, accountLimitsFor(rows),
+		sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
+	)
+
+	var got []int64
+	for _, c := range changes {
+		if c.fromStatus == ntpdb.ServerScoresStatusCandidate && c.toStatus == ntpdb.ServerScoresStatusTesting {
+			got = append(got, c.monitorID)
+		}
+	}
+	// Rule 5 promotes two, Rule 6 the rest; 20 and 22 are left out
+	want := []int64{21, 23, 24, 25, 26, 27}
+	if !slices.Equal(got, want) {
+		t.Errorf("promoted to testing %v, want %v; changes: %+v", got, want, changes)
+	}
+}

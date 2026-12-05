@@ -66,9 +66,9 @@ func (sl *Selector) attemptPromotion(req promotionRequest) promotionResult {
 
 	switch req.toStatus {
 	case ntpdb.ServerScoresStatusActive:
-		canPromote = sl.canPromoteToActive(req.monitor, req.server, req.workingLimits, req.planned, req.emergencyOverride)
+		canPromote = sl.canPromoteToActive(req.monitor, req.server, req.workingLimits, req.planned)
 	case ntpdb.ServerScoresStatusTesting:
-		canPromote = sl.canPromoteToTesting(req.monitor, req.server, req.workingLimits, req.planned, req.emergencyOverride)
+		canPromote = sl.canPromoteToTesting(req.monitor, req.server, req.workingLimits, req.planned)
 	default:
 		return promotionResult{success: false}
 	}

@@ -399,6 +399,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	for i, row := range assignedMonitors {
 		monitors[i] = convertMonitorPriorityToCandidate(row)
 	}
+	diversityViolations := sl.checkNetworkDiversityIterative(monitors)
 	evaluatedMonitors := make([]evaluatedMonitor, 0, len(monitors))
 
 	for _, monitor := range monitors {
@@ -410,9 +411,12 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		if violation, hasAccountViolation := accountLimitViolations[monitor.ID]; hasAccountViolation {
 			currentViolation = violation
 		} else {
-			// Check other constraints (network, same account) but skip account limits
-			// since those are handled iteratively
-			currentViolation = sl.checkNonAccountConstraints(&monitor, server, monitors, monitor.ServerStatus)
+			// Check the constraints against the server (subnet, same
+			// account), then network diversity
+			currentViolation = sl.checkNonAccountConstraints(&monitor, server)
+			if violation, ok := diversityViolations[monitor.ID]; ok && currentViolation.Type == violationNone {
+				currentViolation = violation
+			}
 		}
 
 		if currentViolation.Type != violationNone && sl.metrics != nil {

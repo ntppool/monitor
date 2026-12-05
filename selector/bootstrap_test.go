@@ -203,10 +203,10 @@ func TestApplyRule6BootstrapPromotion(t *testing.T) {
 			workingActiveCount:  0,
 			workingTestingCount: 0,
 			emergencyOverride:   true, // Explicit emergency override
-			expectedPromotions:  2,    // Emergency override should allow promotions
+			expectedPromotions:  2,    // one per account, within each account's limit
 			expectedReason:      "bootstrap emergency promotion to testing: zero active monitors",
 			shouldLog:           true,
-			description:         "Bootstrap with emergency override should bypass normal constraints",
+			description:         "Bootstrap with zero active monitors labels its promotions as emergency promotions",
 		},
 	}
 
