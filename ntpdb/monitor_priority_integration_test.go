@@ -5,6 +5,7 @@ package ntpdb_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -177,6 +178,71 @@ func TestGetMonitorPriority_CandidateWindow(t *testing.T) {
 	testutil.AssertEqual(t, len(want), len(rows), "number of rows")
 	for _, r := range rows {
 		testutil.AssertEqual(t, want[r.ID], r.Count, "count of monitor %d with status %s", r.ID, r.Status)
+	}
+}
+
+// Rows equal on every sort key come back by monitor id. The selector ranks
+// by this order, so two monitors with the same rtt in milliseconds must
+// not swap places from one review to the next.
+func TestGetMonitorPriority_TiesByMonitorID(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	const (
+		accountID = 90260
+		serverID  = 90261
+	)
+	// inserted from the highest id down, so insertion order is not id order
+	var monitorIDs []int64
+	for id := int64(90269); id >= 90262; id-- {
+		monitorIDs = append(monitorIDs, id)
+	}
+
+	cleanupServerAccount(t, tdb, serverID, accountID)
+	defer cleanupServerAccount(t, tdb, serverID, accountID)
+
+	now := time.Now()
+
+	factory.CreateTestAccount(t, accountID, "test@example.com")
+	factory.CreateTestServer(t, serverID, "192.0.2.160", "v4", nil)
+	for i, id := range monitorIDs {
+		factory.CreateTestMonitor(t, id, fmt.Sprintf("tie-%d.test", id), accountID, fmt.Sprintf("192.0.2.%d", 161+i), "active")
+		factory.CreateTestServerScore(t, serverID, id, "candidate", 0)
+		// 16.00 to 16.35 ms: all round to a priority of 16
+		rtt := int32(16000 + 50*i)
+		for j := range 3 {
+			factory.CreateTestLogScore(t, serverID, id, 20, 1, &rtt, now.Add(-time.Duration(j)*time.Minute))
+		}
+	}
+
+	// Group by hashing. Grouping by sorting, which Postgres picks for
+	// these few rows, returns them in monitor id order already and hides
+	// a missing tie-break; hashing returns them in an order of its own.
+	ctx := tdb.Context()
+	tx, err := tdb.Begin(ctx)
+	testutil.AssertNoError(t, err, "begin")
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SET LOCAL enable_sort = off")
+	testutil.AssertNoError(t, err, "disable sorting")
+
+	rows, err := ntpdb.New(tx).GetMonitorPriority(ctx, ntpdb.GetMonitorPriorityParams{
+		ServerID:               serverID,
+		SampleWindowSeconds:    (24 * time.Hour).Seconds(),
+		CandidateWindowSeconds: (24 * time.Hour).Seconds(),
+	})
+	testutil.AssertNoError(t, err, "GetMonitorPriority")
+
+	got := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		testutil.AssertEqual(t, int32(16), r.MonitorPriority, "priority of monitor %d", r.ID)
+		got = append(got, r.ID)
+	}
+	want := slices.Clone(monitorIDs)
+	slices.Reverse(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("row order = %v, want %v", got, want)
 	}
 }
 

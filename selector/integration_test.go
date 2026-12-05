@@ -1318,8 +1318,10 @@ func TestNextReviewKeepsPromotions(t *testing.T) {
 		otherID      = 93322
 	)
 	// The best two candidates share a /20; the third is in another one.
+	// The pair's priorities (rtt in whole ms) differ, so the first is the
+	// better one by rtt and not only by the monitor id tie-break.
 	s.addMonitor(pairFirstID, "192.0.2.10", "candidate", 16000)
-	s.addMonitor(pairSecondID, "192.0.2.11", "candidate", 16100)
+	s.addMonitor(pairSecondID, "192.0.2.11", "candidate", 17000)
 	s.addMonitor(otherID, "203.0.113.10", "candidate", 30000)
 	s.clearStatusLog()
 

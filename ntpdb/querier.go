@@ -24,7 +24,9 @@ type Querier interface {
 	// different IP version than the server are left out: GetServers never hands
 	// them out, so the selector must not count or move them. silent is set for a
 	// monitor that monitor-api hasn't heard from within silent_seconds (or ever),
-	// by the database clock like last_seen itself.
+	// by the database clock like last_seen itself. The monitor id breaks ties,
+	// so the order (and which of two equal monitors the selector prefers) is
+	// the same on every review.
 	GetMonitorPriority(ctx context.Context, arg GetMonitorPriorityParams) ([]GetMonitorPriorityRow, error)
 	GetMonitorServerStatusCounts(ctx context.Context) ([]GetMonitorServerStatusCountsRow, error)
 	GetMonitorTLSNameIP(ctx context.Context, arg GetMonitorTLSNameIPParams) (GetMonitorTLSNameIPRow, error)

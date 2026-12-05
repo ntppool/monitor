@@ -127,7 +127,7 @@ SELECT m.id, m.id_token, m.tls_name, m.account_id, m.ip as monitor_ip,
   GROUP BY m.id, m.id_token, m.tls_name, m.account_id, m.ip, m.status, ss.status, ss.status_since, a.flags,
            ss.constraint_violation_type, ss.constraint_violation_since, ss.last_constraint_check, ss.pause_reason,
            m.last_seen
-  ORDER BY (count(ls.id) > 0) DESC, healthy DESC, monitor_priority, avg_step DESC, avg_rtt
+  ORDER BY (count(ls.id) > 0) DESC, healthy DESC, monitor_priority, avg_step DESC, avg_rtt, m.id
 `
 
 type GetMonitorPriorityParams struct {
@@ -166,7 +166,9 @@ type GetMonitorPriorityRow struct {
 // different IP version than the server are left out: GetServers never hands
 // them out, so the selector must not count or move them. silent is set for a
 // monitor that monitor-api hasn't heard from within silent_seconds (or ever),
-// by the database clock like last_seen itself.
+// by the database clock like last_seen itself. The monitor id breaks ties,
+// so the order (and which of two equal monitors the selector prefers) is
+// the same on every review.
 func (q *Queries) GetMonitorPriority(ctx context.Context, arg GetMonitorPriorityParams) ([]GetMonitorPriorityRow, error) {
 	rows, err := q.db.Query(ctx, getMonitorPriority,
 		arg.SilentSeconds,
