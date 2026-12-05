@@ -749,7 +749,7 @@ func TestReviewBlockedByNetworkDiversity(t *testing.T) {
 		if id == testingID {
 			ip = "203.0.113.10"
 		}
-		factory.CreateTestMonitor(t, id, st+".test", monitorAccountID, ip, "active")
+		factory.CreateTestMonitor(t, id, "diversity-"+st+".test", monitorAccountID, ip, "active")
 		factory.CreateTestServerScore(t, serverID, id, st, 20)
 		for i := range 5 {
 			factory.CreateTestLogScore(t, serverID, id, 20, 1, &rtt, now.Add(-time.Duration(i)*time.Minute))

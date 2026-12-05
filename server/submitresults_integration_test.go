@@ -34,7 +34,7 @@ func TestProcessStatusRecordsServerStatus(t *testing.T) {
 		accountID = 91000
 		serverID  = 91001
 		monitorID = 91002
-		serverIP  = "192.0.2.30"
+		serverIP  = "192.0.2.150"
 	)
 
 	cleanup := func() {
@@ -75,7 +75,7 @@ func TestProcessStatusRecordsServerStatus(t *testing.T) {
 
 			factory.CreateTestAccount(t, accountID, "test@example.com")
 			factory.CreateTestServer(t, serverID, serverIP, "v4", nil)
-			factory.CreateTestMonitor(t, monitorID, "status-log.test", accountID, "192.0.2.31", "active")
+			factory.CreateTestMonitor(t, monitorID, "status-log.test", accountID, "192.0.2.151", "active")
 			factory.CreateTestServerScore(t, serverID, monitorID, want, 10)
 
 			status := &apiv2.ServerStatus{

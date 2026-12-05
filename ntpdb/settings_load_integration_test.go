@@ -95,13 +95,14 @@ func TestSettingsLoadQueries(t *testing.T) {
 		}
 	}
 
-	// ids 934xx: other packages' tests commit rows with their own ids
-	// at the same time, and a shared id fails the insert here
-	const accountID = 93420
+	// ids 960xx, see testutil's package comment: another package's test
+	// that commits or deletes a row with one of our ids while this
+	// transaction runs fails it
+	const accountID = 96020
 	exec(`INSERT INTO accounts (id, name, created_on) VALUES ($1, 'settings-load', NOW())`, accountID)
 
 	const (
-		m1 = 93421 + iota
+		m1 = 96021 + iota
 		m2
 		m3
 		m4
@@ -124,7 +125,7 @@ func TestSettingsLoadQueries(t *testing.T) {
 	monitor(mScorer, "active", "score")
 
 	const (
-		s1 = 93401 + iota
+		s1 = 96001 + iota
 		s2
 		s3
 		s4
@@ -268,12 +269,12 @@ func TestSettingsQueriesMatchSelector(t *testing.T) {
 		}
 	}
 
-	// 935xx: no other test uses these ids
+	// ids 961xx, see testutil's package comment
 	const (
-		accountID = 93520
-		monitorID = 93521
-		scorerID  = 93522
-		serverID  = 93501
+		accountID = 96120
+		monitorID = 96121
+		scorerID  = 96122
+		serverID  = 96101
 	)
 	exec(`INSERT INTO accounts (id, name, created_on) VALUES ($1, 'settings-match', NOW())`, accountID)
 	for _, m := range []struct {

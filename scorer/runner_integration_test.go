@@ -28,7 +28,7 @@ func counterValue(t *testing.T, c prometheus.Counter) float64 {
 }
 
 func TestScorerRunner_FullCycle(t *testing.T) {
-	tdb := testutil.NewTestDB(t)
+	tdb := testutil.NewExclusiveTestDB(t)
 	defer tdb.Close()
 	defer tdb.CleanupTestData(t)
 
@@ -166,7 +166,7 @@ func TestScorerRunner_FullCycle(t *testing.T) {
 }
 
 func TestScorerRunner_ErrorHandling(t *testing.T) {
-	tdb := testutil.NewTestDB(t)
+	tdb := testutil.NewExclusiveTestDB(t)
 	defer tdb.Close()
 	defer tdb.CleanupTestData(t)
 
@@ -197,7 +197,7 @@ func TestScorerRunner_Performance(t *testing.T) {
 		t.Skip("Skipping performance test in short mode")
 	}
 
-	tdb := testutil.NewTestDB(t)
+	tdb := testutil.NewExclusiveTestDB(t)
 	defer tdb.Close()
 	defer tdb.CleanupTestData(t)
 
@@ -311,7 +311,7 @@ func setupScorerTestData(t *testing.T, tdb *testutil.TestDB, factory *testutil.D
 }
 
 func TestScorerProcess_DedupesServerUpdates(t *testing.T) {
-	tdb := testutil.NewTestDB(t)
+	tdb := testutil.NewExclusiveTestDB(t)
 	defer tdb.Close()
 	defer tdb.CleanupTestData(t)
 

@@ -1,14 +1,30 @@
+// Package testutil helps integration tests use the test database.
+//
+// The integration tests of all packages run at the same time against one
+// database, so each package keeps to ids of its own and deletes only its
+// own rows:
+//
+//   - scorer: 1000-9999, deleted with CleanupTestData
+//   - ntpdb: 90000-90999, 93000-93099, 95000-96999
+//   - server: 91000-91999
+//   - selector: 92000-92999, 93100-94999
+//
+// Addresses and monitor names must not be shared either: servers.ip,
+// monitors (ip, is_current) and monitors (tls_name, ip_version) are unique.
+//
+// The scorer scores the log_scores of every server, so its tests use
+// NewExclusiveTestDB and run while no other test uses the database.
 package testutil
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.ntppool.org/monitor/ntpdb"
 )
@@ -18,10 +34,30 @@ type TestDB struct {
 	*pgxpool.Pool
 	queries *ntpdb.Queries
 	ctx     context.Context
+	// lock holds the advisory lock that NewTestDB takes shared and
+	// NewExclusiveTestDB exclusive, until Close
+	lock *pgx.Conn
 }
 
-// NewTestDB creates a new test database connection
+// testDBLockKey is the key of the advisory lock that keeps tests from
+// using the database during an exclusive test.
+const testDBLockKey = 0x6e74706d6f6e // "ntpmon"
+
+// NewTestDB creates a new test database connection. Tests of other
+// packages use the database at the same time.
 func NewTestDB(t *testing.T) *TestDB {
+	return newTestDB(t, "pg_advisory_lock_shared")
+}
+
+// NewExclusiveTestDB creates a new test database connection that no other
+// test uses until Close. It waits for the tests using the database to
+// finish, and makes new ones wait.
+func NewExclusiveTestDB(t *testing.T) *TestDB {
+	return newTestDB(t, "pg_advisory_lock")
+}
+
+func newTestDB(t *testing.T, lockFunc string) *TestDB {
+	t.Helper()
 	dbURL := os.Getenv("TEST_DATABASE_URL")
 	if dbURL == "" {
 		t.Skip("TEST_DATABASE_URL not set, skipping integration test")
@@ -35,19 +71,37 @@ func NewTestDB(t *testing.T) *TestDB {
 
 	// Test connection
 	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
 		t.Fatalf("Failed to ping test database: %v", err)
+	}
+
+	// The lock is held by a session of its own, outside the pool, and
+	// released when Close ends that session.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		pool.Close()
+		t.Fatalf("Failed to get a connection for the test database lock: %v", err)
+	}
+	lock := conn.Hijack()
+	if _, err := lock.Exec(ctx, "SELECT "+lockFunc+"($1)", int64(testDBLockKey)); err != nil {
+		_ = lock.Close(ctx)
+		pool.Close()
+		t.Fatalf("Failed to lock the test database: %v", err)
 	}
 
 	return &TestDB{
 		Pool:    pool,
 		queries: ntpdb.New(pool),
 		ctx:     ctx,
+		lock:    lock,
 	}
 }
 
-// Close closes the database connection
+// Close closes the database connection and releases the test database
+// lock.
 func (tdb *TestDB) Close() {
 	tdb.Pool.Close()
+	_ = tdb.lock.Close(tdb.ctx)
 }
 
 // Queries returns the ntpdb queries instance
@@ -60,56 +114,29 @@ func (tdb *TestDB) Context() context.Context {
 	return tdb.ctx
 }
 
-// CleanupTestData removes all test data from the database
+// CleanupTestData removes the rows of servers, monitors and accounts with
+// ids in 1000-9999, and the test system settings.
 func (tdb *TestDB) CleanupTestData(t *testing.T) {
-	// PostgreSQL uses TRUNCATE CASCADE or DELETE with proper ordering
-	// Clean up in reverse dependency order (scorer_status references monitors)
-	tables := []string{
-		"scorer_status",
-		"server_scores",
-		"log_scores",
-		"servers_monitor_review",
-		"servers",
-		"monitors",
-		"accounts",
-		"system_settings",
+	// In dependency order. server_scores and log_scores are deleted by the
+	// server and monitor they belong to: their own ids come from a
+	// sequence and belong to whichever test inserted the row.
+	queries := []string{
+		"DELETE FROM scorer_status WHERE scorer_id >= 1000 AND scorer_id <= 9999",
+		"DELETE FROM server_scores WHERE (server_id >= 1000 AND server_id <= 9999) OR (monitor_id >= 1000 AND monitor_id <= 9999)",
+		"DELETE FROM log_scores WHERE (server_id >= 1000 AND server_id <= 9999) OR (monitor_id >= 1000 AND monitor_id <= 9999)",
+		"DELETE FROM servers_monitor_review WHERE server_id >= 1000 AND server_id <= 9999",
+		"DELETE FROM servers WHERE id >= 1000 AND id <= 9999",
+		"DELETE FROM monitors WHERE (id >= 1000 AND id <= 9999) OR (account_id >= 1000 AND account_id <= 9999)",
+		"DELETE FROM accounts WHERE id >= 1000 AND id <= 9999",
 	}
-
-	for _, table := range tables {
-		// Only clean test data (using ID ranges)
-		var query string
-		switch table {
-		case "servers_monitor_review":
-			query = fmt.Sprintf("DELETE FROM %s WHERE server_id >= 1000 AND server_id <= 9999", table)
-		case "scorer_status":
-			// scorer_status uses scorer_id which references monitors
-			query = "DELETE FROM scorer_status WHERE scorer_id >= 2000 AND scorer_id <= 2999"
-		case "system_settings":
-			// System settings uses a different approach - cleaned separately below
-			continue
-		default:
-			query = fmt.Sprintf("DELETE FROM %s WHERE id >= 1000 AND id <= 9999", table)
+	for _, query := range queries {
+		if _, err := tdb.Exec(tdb.ctx, query); err != nil {
+			t.Logf("Error cleaning up: %s: %v", query, err)
 		}
-		_, err := tdb.Exec(tdb.ctx, query)
-		if err != nil {
-			t.Logf("Error cleaning up table %s: %v", table, err)
-		}
-	}
-
-	// Clean up monitors by account_id since they might not have sequential IDs
-	_, err := tdb.Exec(tdb.ctx, "DELETE FROM monitors WHERE account_id >= 1000 AND account_id <= 9999")
-	if err != nil {
-		t.Logf("Error cleaning up monitors: %v", err)
-	}
-
-	// Clean up server_scores that reference test monitors
-	_, err = tdb.Exec(tdb.ctx, "DELETE FROM server_scores WHERE monitor_id >= 2000 AND monitor_id <= 2999")
-	if err != nil {
-		t.Logf("Error cleaning up server_scores: %v", err)
 	}
 
 	// Clean up test system settings
-	_, err = tdb.Exec(tdb.ctx, `DELETE FROM system_settings WHERE "key" LIKE 'test_%'`)
+	_, err := tdb.Exec(tdb.ctx, `DELETE FROM system_settings WHERE "key" LIKE 'test_%'`)
 	if err != nil {
 		t.Logf("Error cleaning up system_settings: %v", err)
 	}
