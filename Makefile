@@ -87,6 +87,14 @@ test-ci-minimal:
 tools:
 	go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest
 
+# Keep close to goreleaser_version in woodpecker-std.
+GORELEASER_VERSION ?= v2.20.3
+
+# Build all release targets (archives and packages) into dist/ without
+# publishing, like the CI release step does for untagged commits.
+release-snapshot:
+	go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean --skip=publish
+
 TAG ?= ""
 
 tag:
