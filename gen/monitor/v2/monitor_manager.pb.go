@@ -333,12 +333,17 @@ func (x *Server) GetTrace() bool {
 }
 
 type GetServersResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BatchId       []byte                 `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
-	Config        *GetConfigResponse     `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
-	Servers       []*Server              `protobuf:"bytes,3,rep,name=servers,proto3" json:"servers,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	BatchId []byte                 `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	Config  *GetConfigResponse     `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	Servers []*Server              `protobuf:"bytes,3,rep,name=servers,proto3" json:"servers,omitempty"`
+	// Sent with an empty batch: the first wait of an idle backoff sequence.
+	IdleInitialDelayMs uint32 `protobuf:"varint,4,opt,name=idle_initial_delay_ms,json=idleInitialDelayMs,proto3" json:"idle_initial_delay_ms,omitempty"`
+	// Sent with a nonempty batch smaller than the batch limit: the least
+	// time between the starts of this GetServers call and the next one.
+	MinPollIntervalMs uint32 `protobuf:"varint,5,opt,name=min_poll_interval_ms,json=minPollIntervalMs,proto3" json:"min_poll_interval_ms,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GetServersResponse) Reset() {
@@ -390,6 +395,20 @@ func (x *GetServersResponse) GetServers() []*Server {
 		return x.Servers
 	}
 	return nil
+}
+
+func (x *GetServersResponse) GetIdleInitialDelayMs() uint32 {
+	if x != nil {
+		return x.IdleInitialDelayMs
+	}
+	return 0
+}
+
+func (x *GetServersResponse) GetMinPollIntervalMs() uint32 {
+	if x != nil {
+		return x.MinPollIntervalMs
+	}
+	return 0
 }
 
 type SubmitResultsRequest struct {
@@ -726,11 +745,13 @@ const file_monitor_v2_monitor_manager_proto_rawDesc = "" +
 	"\atest_id\x18\x01 \x01(\fR\x06testId\x12\x16\n" +
 	"\x06ticket\x18\x02 \x01(\fR\x06ticket\x12\x19\n" +
 	"\bip_bytes\x18\x03 \x01(\fR\aipBytes\x12\x14\n" +
-	"\x05trace\x18\x04 \x01(\bR\x05trace\"\x94\x01\n" +
+	"\x05trace\x18\x04 \x01(\bR\x05trace\"\xf8\x01\n" +
 	"\x12GetServersResponse\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x125\n" +
 	"\x06config\x18\x02 \x01(\v2\x1d.monitor.v2.GetConfigResponseR\x06config\x12,\n" +
-	"\aservers\x18\x03 \x03(\v2\x12.monitor.v2.ServerR\aservers\"\x90\x01\n" +
+	"\aservers\x18\x03 \x03(\v2\x12.monitor.v2.ServerR\aservers\x121\n" +
+	"\x15idle_initial_delay_ms\x18\x04 \x01(\rR\x12idleInitialDelayMs\x12/\n" +
+	"\x14min_poll_interval_ms\x18\x05 \x01(\rR\x11minPollIntervalMs\"\x90\x01\n" +
 	"\x14SubmitResultsRequest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x15\n" +
 	"\x06mon_id\x18\x02 \x01(\tR\x05monId\x12,\n" +

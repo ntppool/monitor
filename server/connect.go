@@ -128,6 +128,7 @@ func (cs *conServer) GetServers(ctx context.Context, req *apiv2.GetServersReques
 	}
 
 	resp.Servers = pServers
+	cs.srv.setPollHints(resp, serverList.BatchLimit, serverList.monitor.IpVersion.MonitorsIpVersion.String())
 
 	return resp, nil
 }

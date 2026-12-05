@@ -57,6 +57,14 @@ type serverCmd struct {
 	} `embed:"" prefix:"tls."`
 
 	JWTKey string `help:"JWT signing key" flag:"jwtkey" env:"JWT_KEY"`
+
+	IdleInitialDelay         time.Duration `name:"idle-initial-delay" default:"3s" help:"First wait an agent uses after an empty batch (1ms to 120s)"`
+	PartialBatchPollInterval time.Duration `name:"partial-batch-poll-interval" default:"0s" help:"Least time between GetServers starts after a partial batch (0 to 120s)"`
+}
+
+// Validate rejects poll hint settings before the command starts.
+func (cfg *serverCmd) Validate() error {
+	return server.ValidatePollSettings(cfg.IdleInitialDelay, cfg.PartialBatchPollInterval)
 }
 
 type mqconfig struct {
@@ -114,10 +122,12 @@ func (cfg *serverCmd) Run(ctx context.Context, root *ApiCmd) error {
 	}
 
 	scfg := server.Config{
-		Listen:        cfg.Listen,
-		CertProvider:  wrapCertMan(cm),
-		JWTKey:        cfg.JWTKey,
-		DeploymentEnv: depEnv,
+		Listen:                   cfg.Listen,
+		CertProvider:             wrapCertMan(cm),
+		JWTKey:                   cfg.JWTKey,
+		DeploymentEnv:            depEnv,
+		IdleInitialDelay:         cfg.IdleInitialDelay,
+		PartialBatchPollInterval: cfg.PartialBatchPollInterval,
 	}
 
 	tlsName, err := func() (string, error) {

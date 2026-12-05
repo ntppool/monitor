@@ -17,6 +17,11 @@ var (
 	NTPQueriesSent metric.Int64Counter
 	RPCRequests    metric.Int64Counter
 
+	// GetServersPollInterval is the seconds between GetServers starts,
+	// by ip_version and the outcome of the earlier attempt
+	// (previous_outcome: empty, work or error).
+	GetServersPollInterval metric.Float64Histogram
+
 	setupOnce sync.Once
 	setupErr  error
 )
@@ -111,6 +116,15 @@ func initializeInstruments() error {
 		metric.WithDescription("Total number of RPC requests made"))
 	if err != nil {
 		log.ErrorContext(context.Background(), "failed to create RPCRequests counter", "err", err)
+		return err
+	}
+
+	GetServersPollInterval, err = meter.Float64Histogram("monitor.get_servers_poll_interval",
+		metric.WithDescription("Seconds between GetServers starts, by the outcome of the earlier attempt"),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.1, 0.5, 1, 2.1, 3, 3.9, 5, 10, 15, 30, 60, 84, 120, 156, 300))
+	if err != nil {
+		log.ErrorContext(context.Background(), "failed to create GetServersPollInterval histogram", "err", err)
 		return err
 	}
 

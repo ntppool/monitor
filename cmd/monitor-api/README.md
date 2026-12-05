@@ -36,6 +36,75 @@ monitor-api db -c database.yaml settings
 The keys, defaults and minimums are in `go.ntppool.org/common/config/monitorsettings`,
 shared with the api.
 
+## Agent polling
+
+Each `GetServers` response can tell the agent how long to wait before it
+polls again. The waits are set with `monitor-api server` flags and change
+with a restart:
+
+- `--idle-initial-delay` (default `3s`, `1ms` to `120s`): sent as
+  `idle_initial_delay_ms` with an empty batch. An agent uses it as the
+  first wait of an idle sequence and backs off from there (1.5 times per
+  empty batch, up to 2 minutes, ±30% jitter). It keeps that first wait
+  until it gets work again, so a change applies to the next sequence.
+- `--partial-batch-poll-interval` (default `0`, `0` to `120s`): sent as
+  `min_poll_interval_ms` with a batch smaller than the batch limit. The
+  agent starts its next `GetServers` no sooner than this long after the
+  start of the previous one; checking and submitting the batch count
+  toward it. `0` lets the agent poll as soon as it is done.
+
+A full batch carries neither, and the agent polls again at once. Both
+flags take whole milliseconds; other values stop `monitor-api` at startup.
+The batch limit is the live `batch_size` setting the query used.
+
+Agents before this release ignore both fields. An agent with this release
+uses its own 3-second first wait and polls at once after a partial batch
+when `monitor-api` is older. The agent logs and ignores a value over 120
+seconds, or a field sent with the wrong kind of batch.
+
+### Checking a polling change
+
+Compare matched 24-hour windows before and after each step:
+
+- load: the `GetServers` request rate,
+  `rate(rpc_server_call_duration_seconds_count{rpc_method="monitor.v2.MonitorService/GetServers"}[5m])`
+- the response split: `get_servers_batches_total` by `ip_version` and
+  `outcome`
+- agent cadence: the agent's `monitor.get_servers_poll_interval`
+  histogram (OTLP, unit seconds), by `ip_version` (`ipv4`, `ipv6`) and
+  `previous_outcome` (`empty`, `work`, `error`). An agent records the time
+  from one `GetServers` start to the next, labeled with how the earlier
+  attempt ended. It records nothing for its first poll per IP version or
+  for the first poll after it paused (inactive, MQTT takeover or local
+  clock check). Its exported instance identity finds the monitors with
+  many empty polls.
+- check cadence: `queue_handout_interval_seconds` by `ip_version` and
+  `status`
+- completed checks per monitor and IP version:
+  `sum by (monitor, ip_version) (increase(tests_completed_total{result=~"ok|offset|timeout"}[24h]))`
+
+Before a trial, record the production `interval_all` and check the
+existing batch traces for how long a partial batch takes to check and
+submit. A batch that already takes the partial interval or longer gets no
+added wait.
+
+The rollout stages:
+
+1. Collect the `get_servers_batches_total` baseline with the existing
+   agents.
+2. Roll out agents with this release, with
+   `--partial-batch-poll-interval` at 0, and compare check cadence.
+3. Set `--partial-batch-poll-interval=10s` as a separate trial. Track
+   monitors with few checks on their own when agent samples are
+   available.
+
+The proposed gate for a wider rollout, for operator review before the
+trial: stop and investigate any monitor and IP version that stayed active
+throughout, had at least 100 completed checks in the baseline window, and
+whose completed checks drop by 10% or more. Review monitors with fewer checks one by
+one. If the change explains a drop, set the partial interval back to 0
+or roll back the agent stage that introduced it.
+
 ## Prometheus Metrics
 
 `monitor-api` exports metrics on its metrics port (`--metrics-port`,
@@ -59,6 +128,14 @@ interceptor and exported through the Prometheus registry
 - `error_type`: the same code as `rpc_response_status_code`; only on errors
 
 **Buckets**: 5ms to 10s
+
+#### `get_servers_batches_total`
+**Type**: Counter
+**Labels**: `ip_version`, `outcome`
+
+Successful `GetServers` responses. `ip_version` is `v4` or `v6`;
+`outcome` is `empty`, `partial` (fewer servers than the batch limit) or
+`full`. A call that returns an error isn't counted here.
 
 ### NTP Tests
 

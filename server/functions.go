@@ -159,7 +159,9 @@ type ServerListResponse struct {
 	BatchID []byte
 	Config  *ntpdb.MonitorConfig
 	Servers []ntpdb.Server
-	monitor *ntpdb.Monitor
+	// BatchLimit is the limit of the query that selected Servers.
+	BatchLimit int32
+	monitor    *ntpdb.Monitor
 }
 
 func (srv *Server) GetServers(ctx context.Context, monID string) (*ServerListResponse, error) {
@@ -237,10 +239,11 @@ func (srv *Server) GetServers(ctx context.Context, monID string) (*ServerListRes
 		}
 
 		list = &ServerListResponse{
-			BatchID: bidb,
-			Config:  mcfg,
-			Servers: servers,
-			monitor: monitor,
+			BatchID:    bidb,
+			Config:     mcfg,
+			Servers:    servers,
+			BatchLimit: p.Limit,
+			monitor:    monitor,
 		}
 
 		if count := len(servers); count > 0 {

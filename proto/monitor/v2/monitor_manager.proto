@@ -51,6 +51,11 @@ message GetServersResponse {
   bytes batch_id = 1;
   GetConfigResponse config = 2;
   repeated Server servers = 3;
+  // Sent with an empty batch: the first wait of an idle backoff sequence.
+  uint32 idle_initial_delay_ms = 4;
+  // Sent with a nonempty batch smaller than the batch limit: the least
+  // time between the starts of this GetServers call and the next one.
+  uint32 min_poll_interval_ms = 5;
 }
 
 message SubmitResultsRequest {

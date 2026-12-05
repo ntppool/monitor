@@ -50,9 +50,20 @@ type Config struct {
 	Listen        string
 	JWTKey        string
 	CertProvider  apitls.AuthProvider
+
+	// IdleInitialDelay is the idle_initial_delay_ms hint sent with an
+	// empty batch. Zero means DefaultIdleInitialDelay.
+	IdleInitialDelay time.Duration
+	// PartialBatchPollInterval is the min_poll_interval_ms hint sent with
+	// a nonempty batch smaller than the batch limit. Zero sends no wait.
+	PartialBatchPollInterval time.Duration
 }
 
 func NewServer(ctx context.Context, cfg Config, dbconn *pgxpool.Pool, promRegistry prometheus.Registerer) (*Server, error) {
+	if err := cfg.applyPollDefaults(); err != nil {
+		return nil, err
+	}
+
 	db := ntpdb.NewWrappedQuerier(ntpdb.New(dbconn))
 	log := logger.FromContext(ctx)
 

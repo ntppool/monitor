@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -10,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/oklog/ulid/v2"
@@ -42,16 +40,12 @@ import (
 // Todo:
 //   - Check status.Leap != ntp.LeapNotInSync
 
-const MaxInterval = time.Minute * 2
-
 const (
-	DefaultConfigWait     = 3 * time.Second
+	DefaultConfigWait     = 3 * time.Second // MQTT startup config poll
 	DefaultMQTTWait       = 2 * time.Second
 	DefaultFetchInterval  = 60 * time.Minute
 	DefaultErrorRetryBase = 10 * time.Second
 )
-
-var ErrNoWork = errors.New("no work")
 
 type monitorCmd struct {
 	Once       bool `name:"once" help:"Only run once instead of forever"`
@@ -391,93 +385,68 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		return fmt.Errorf("health check failed")
 	}
 
-runLoop:
-	for i := 1; true; i++ {
-		// Check if protocol is still live, wait for reactivation if not
-		if !cmd.waitForProtocolActivation(ctx, ipc, appConfig, log) {
-			return nil // Context was cancelled
-		}
+	ipVersion := "ipv6"
+	if ipc.IP.Is4() {
+		ipVersion = "ipv4"
+	}
 
-		// While another client appears to hold our MQTT session, submitting
-		// NTP results would duplicate that client's work.
-		if takeoverState.InBackoff() {
-			log.WarnContext(ctx, "pausing NTP work: MQTT session takeover backoff active")
-			if err := takeoverState.WaitRecovered(ctx); err != nil {
-				return nil
+	loop := &pollLoop{
+		log:      log,
+		once:     cmd.Once,
+		schedule: newPollSchedule(),
+		sampler: &pollSampler{record: func(seconds float64, previous pollOutcome) {
+			if metrics.GetServersPollInterval == nil {
+				return
 			}
-			log.InfoContext(ctx, "resuming NTP work after MQTT recovery")
-		}
-
-		boff := backoff.NewExponentialBackOff()
-		boff.RandomizationFactor = 0.3
-		boff.InitialInterval = DefaultConfigWait
-		boff.MaxInterval = MaxInterval
-
-		doBatch := func() (int, error) {
-			if checkDone(ctx) {
-				return 0, nil
-			}
-
-			if !localOK.Check(ctx) {
-				wait := localOK.NextCheckIn()
-				log.WarnContext(ctx, "local clock might not be okay", "waiting", wait.Round(1*time.Second).String())
-				select {
-				case <-ctx.Done():
-					log.DebugContext(ctx, "localOK context done")
-					return 0, nil
-				case <-time.After(wait):
-					return 0, nil
-				}
-			}
-
+			metrics.GetServersPollInterval.Record(ctx, seconds, metric.WithAttributes(
+				attribute.String("ip_version", ipVersion),
+				attribute.String("previous_outcome", string(previous)),
+			))
+		}},
+		now:        time.Now,
+		sleepUntil: sleepUntil,
+		gates: func(ctx context.Context) (bool, bool) {
+			return cmd.pollGates(ctx, ipc, appConfig, takeoverState, log)
+		},
+		localOK: localOK,
+		batch: func(ctx context.Context, onPollStart func(time.Time)) (pollResult, error) {
 			// todo: proxy monconf so we also set mqconfigger
-
 			batchCtx, span := tracing.Start(ctx, "monitor-run")
 			defer span.End()
 
-			if count, err := cmd.doMonitorBatch(batchCtx, ipc, api, monconf); count == 0 || err != nil {
-				if err != nil {
-					span.RecordError(err)
-					span.SetStatus(codes.Error, err.Error())
-					log.ErrorContext(batchCtx, "batch processing", "err", err)
-					return 0, err
-				}
-				if cmd.Once {
-					// just once, don't retry
-					return 0, nil
-				}
-				return 0, ErrNoWork
-			} else {
-				return count, nil
+			result, err := cmd.doMonitorBatch(batchCtx, ipc, api, monconf, onPollStart)
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				log.ErrorContext(batchCtx, "batch processing", "err", err)
 			}
-		}
-
-		count, err := backoff.Retry(
-			ctx,
-			doBatch,
-			backoff.WithBackOff(boff),
-		)
-		if err != nil {
-			if !errors.Is(err, ErrNoWork) {
-				log.ErrorContext(ctx, "backoff error", "err", err)
-			}
-		}
-
-		if count > 0 {
-			log.InfoContext(ctx, "batch processing", "count", count)
-		}
-
-		if i > 0 && cmd.Once {
-			log.InfoContext(ctx, "asked to only run once")
-			break
-		}
-
-		if checkDone(ctx) {
-			break runLoop
-		}
+			return result, err
+		},
 	}
 
-	return nil
+	return loop.run(ctx)
+}
+
+// pollGates waits while the protocol is inactive or another client holds
+// our MQTT session. It reports whether it waited, and false for ok when
+// ctx ended.
+func (cmd *monitorCmd) pollGates(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, log *slog.Logger) (paused, ok bool) {
+	paused, ok = cmd.waitForProtocolActivation(ctx, ipc, appConfig, log)
+	if !ok {
+		return paused, false
+	}
+
+	// While another client appears to hold our MQTT session, submitting
+	// NTP results would duplicate that client's work.
+	if takeoverState.InBackoff() {
+		log.WarnContext(ctx, "pausing NTP work: MQTT session takeover backoff active")
+		if err := takeoverState.WaitRecovered(ctx); err != nil {
+			return true, false
+		}
+		log.InfoContext(ctx, "resuming NTP work after MQTT recovery")
+		paused = true
+	}
+	return paused, true
 }
 
 func fetchConfig(ctx context.Context, ipc config.IPConfig, api apiv2connect.MonitorServiceClient) (*apiv2.GetConfigResponse, error) {
@@ -525,8 +494,17 @@ func fetchConfig(ctx context.Context, ipc config.IPConfig, api apiv2connect.Moni
 	return cfgresp, nil
 }
 
-func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, api apiv2connect.MonitorServiceClient, cfgStore checkconfig.ConfigProvider) (int, error) {
+// doMonitorBatch gets a batch of servers, checks them and submits the
+// results. onPollStart, if set, is called just before GetServers. The
+// result describes the attempt even when an error is returned.
+func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, api apiv2connect.MonitorServiceClient, cfgStore checkconfig.ConfigProvider, onPollStart func(time.Time)) (pollResult, error) {
 	log := logger.FromContext(ctx)
+
+	var result pollResult
+	result.StartedAt = time.Now()
+	if onPollStart != nil {
+		onPollStart(result.StartedAt)
+	}
 
 	serverlist, err := api.GetServers(
 		ctx,
@@ -549,12 +527,12 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 	}
 
 	if err != nil {
-		return 0, fmt.Errorf("getting server list: %s", err)
+		return result, fmt.Errorf("getting server list: %s", err)
 	}
 
 	if serverlist.Config != nil {
 		if ip := serverlist.Config.GetIP(); ip.Is4() != ipc.IP.Is4() {
-			return 0, fmt.Errorf("server list configuration IP %s does not match monitor IP family", ip)
+			return result, fmt.Errorf("server list configuration IP %s does not match monitor IP family", ip)
 		}
 		if len(serverlist.Config.BaseChecks) == 0 {
 			log.WarnContext(ctx, "server list configuration received without BaseChecks, keeping previous base checks")
@@ -562,15 +540,19 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 		cfgStore.SetConfigFromApi(serverlist.Config)
 	}
 
+	result.IdleInitialDelay, result.MinPollInterval = pollHints(ctx, log, serverlist)
+
 	if len(serverlist.Servers) == 0 {
 		// no error, just no servers
-		return 0, nil
+		return result, nil
 	}
 
 	batchID := ulid.ULID{}
 	if err := batchID.UnmarshalText(serverlist.BatchId); err != nil {
-		return 0, fmt.Errorf("failed to unmarshal batch ID: %w", err)
+		return result, fmt.Errorf("failed to unmarshal batch ID: %w", err)
 	}
+
+	result.HasWork = true
 
 	log = log.With("batchID", batchID.String())
 
@@ -671,16 +653,19 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 	}
 
 	if err != nil {
-		return 0, fmt.Errorf("SubmitResults: %s", err)
+		return result, fmt.Errorf("SubmitResults: %s", err)
 	}
 	if !r.Ok {
-		return 0, fmt.Errorf("SubmitResults not okay")
+		return result, fmt.Errorf("SubmitResults not okay")
 	}
 
-	return len(statuses), nil
+	result.Count = len(statuses)
+	return result, nil
 }
 
-func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, log *slog.Logger) bool {
+// waitForProtocolActivation waits until the protocol is live. It reports
+// whether it had to wait, and false for ok when ctx ended.
+func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, log *slog.Logger) (waited, ok bool) {
 	// Check current status
 	var currentIpc config.IPConfig
 	if ipc.IP.Is4() {
@@ -691,8 +676,7 @@ func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config
 
 	// If already live, no need to wait
 	if currentIpc.IsLive() {
-		log.DebugContext(ctx, "protocol is already active")
-		return true
+		return false, true
 	}
 
 	log.InfoContext(ctx, "protocol is inactive, waiting for activation")
@@ -711,12 +695,12 @@ func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config
 			}
 			if currentIpc.IsLive() {
 				log.InfoContext(ctx, "protocol is now active")
-				return true
+				return true, true
 			}
 			log.DebugContext(ctx, "protocol still inactive, continuing to wait")
 		case <-ctx.Done():
 			log.DebugContext(ctx, "context cancelled while waiting for activation")
-			return false
+			return true, false
 		}
 	}
 }

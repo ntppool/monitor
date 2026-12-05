@@ -18,6 +18,9 @@ type Metrics struct {
 	QueueLiveServers *prometheus.GaugeVec
 	// QueueInterval is the configured handout interval per status.
 	QueueInterval *prometheus.GaugeVec
+	// GetServersBatches counts successful GetServers responses by IP
+	// version and outcome: empty, partial (below the batch limit) or full.
+	GetServersBatches *prometheus.CounterVec
 }
 
 func New(r prometheus.Registerer) *Metrics {
@@ -89,7 +92,14 @@ func New(r prometheus.Registerer) *Metrics {
 		},
 		[]string{"status"},
 	)
-	r.MustRegister(m.QueueHandouts, m.QueueHandoutInterval, m.QueueLiveServers, m.QueueInterval)
+	m.GetServersBatches = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "get_servers_batches_total",
+			Help: "successful GetServers responses by batch outcome (empty, partial, full)",
+		},
+		[]string{"ip_version", "outcome"},
+	)
+	r.MustRegister(m.QueueHandouts, m.QueueHandoutInterval, m.QueueLiveServers, m.QueueInterval, m.GetServersBatches)
 
 	return m
 }
