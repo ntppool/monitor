@@ -34,16 +34,17 @@ test-db-reset:
 test-unit:
 	go test ./... -short -v
 
-# Run integration tests (requires test database)
+# Run integration tests (requires test database). -count=1: the results
+# depend on the database, which the test cache doesn't see.
 test-integration:
 	@if [ -z "$$TEST_DATABASE_URL" ]; then \
 		echo "Starting test database..." && \
 		./scripts/test-db.sh start >/dev/null && \
 		echo "Running integration tests..." && \
-		TEST_DATABASE_URL="postgres://monitor:test123@localhost:5432/monitor_test?sslmode=disable" go test ./... -tags=integration -v; \
+		TEST_DATABASE_URL="postgres://monitor:test123@localhost:5432/monitor_test?sslmode=disable" go test ./... -tags=integration -count=1 -v; \
 	else \
 		echo "Using existing TEST_DATABASE_URL..."; \
-		go test ./... -tags=integration -v; \
+		go test ./... -tags=integration -count=1 -v; \
 	fi
 
 # Run load tests (requires test database)
