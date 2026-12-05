@@ -221,7 +221,6 @@ func TestApplyRule6BootstrapPromotion(t *testing.T) {
 					IP:        "192.168.1.100",
 					IPVersion: "4",
 				},
-				assignedMonitors:  []ntpdb.GetMonitorPriorityRow{},
 				emergencyOverride: tt.emergencyOverride,
 			}
 
@@ -350,7 +349,6 @@ func TestApplyRule6BootstrapPromotion_EdgeCases(t *testing.T) {
 					IP:        "192.168.1.100",
 					IPVersion: "4",
 				},
-				assignedMonitors:  []ntpdb.GetMonitorPriorityRow{},
 				emergencyOverride: false, // No emergency override
 			}
 

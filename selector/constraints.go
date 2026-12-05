@@ -113,11 +113,13 @@ func diversityPrefix(addr netip.Addr) (netip.Prefix, error) {
 }
 
 // checkNetworkDiversityConstraint verifies that we don't have multiple monitors
-// in the same /44 (IPv6) or /20 (IPv4) network for active and testing states
+// in the same /44 (IPv6) or /20 (IPv4) network for active and testing states.
+// others are the server's rows with the status each has at this point of the
+// review.
 func (sl *Selector) checkNetworkDiversityConstraint(
 	monitorID int64,
 	monitorIP string,
-	existingMonitors []ntpdb.GetMonitorPriorityRow,
+	others []monitorCandidate,
 	targetState ntpdb.ServerScoresStatus,
 ) error {
 	if monitorIP == "" {
@@ -135,27 +137,27 @@ func (sl *Selector) checkNetworkDiversityConstraint(
 		return err
 	}
 
-	// Check against existing monitors
-	for _, existing := range existingMonitors {
+	// Check against the other rows of the server
+	for _, existing := range others {
 		// Skip self
 		if existing.ID == monitorID {
 			continue
 		}
 
 		// Skip if no IP
-		if !existing.MonitorIp.Valid {
+		if existing.IP == "" {
 			continue
 		}
 
 		// Only check active and testing monitors
-		existingStatus := existing.Status
+		existingStatus := existing.ServerStatus
 		if existingStatus != ntpdb.ServerScoresStatusActive &&
 			existingStatus != ntpdb.ServerScoresStatusTesting {
 			continue
 		}
 
 		// Parse existing monitor IP
-		existingAddr, err := netip.ParseAddr(existing.MonitorIp.String)
+		existingAddr, err := netip.ParseAddr(existing.IP)
 		if err != nil {
 			continue // Skip invalid IPs
 		}
@@ -273,7 +275,7 @@ func (sl *Selector) checkConstraints(
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
 	targetState ntpdb.ServerScoresStatus,
-	existingMonitors []ntpdb.GetMonitorPriorityRow,
+	others []monitorCandidate,
 ) *constraintViolation {
 	// Check network constraint
 	if err := sl.checkNetworkConstraint(monitor.IP, server.IP); err != nil {
@@ -321,7 +323,7 @@ func (sl *Selector) checkConstraints(
 	}
 
 	// Check network diversity constraints
-	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, existingMonitors, targetState); err != nil {
+	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, others, targetState); err != nil {
 		violation := &constraintViolation{
 			Type:    violationNetworkDiversity,
 			Details: err.Error(),
@@ -510,7 +512,7 @@ func (sl *Selector) checkAccountConstraintsIterative(
 func (sl *Selector) checkNonAccountConstraints(
 	monitor *monitorCandidate,
 	server *serverInfo,
-	existingMonitors []ntpdb.GetMonitorPriorityRow,
+	others []monitorCandidate,
 	targetState ntpdb.ServerScoresStatus,
 ) *constraintViolation {
 	// Check network constraint (same subnet)
@@ -552,7 +554,7 @@ func (sl *Selector) checkNonAccountConstraints(
 	}
 
 	// Check network diversity constraints
-	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, existingMonitors, targetState); err != nil {
+	if err := sl.checkNetworkDiversityConstraint(monitor.ID, monitor.IP, others, targetState); err != nil {
 		violation := &constraintViolation{
 			Type:    violationNetworkDiversity,
 			Details: err.Error(),
@@ -579,7 +581,7 @@ func (sl *Selector) canPromoteToActive(
 	monitor *monitorCandidate,
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
-	existingMonitors []ntpdb.GetMonitorPriorityRow,
+	others []monitorCandidate,
 	emergencyOverride bool,
 ) bool {
 	// Must be globally active to be promoted to server-active
@@ -598,7 +600,7 @@ func (sl *Selector) canPromoteToActive(
 	}
 
 	// Check constraints against active state specifically
-	violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusActive, existingMonitors)
+	violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusActive, others)
 	return violation.Type == violationNone
 }
 
@@ -607,7 +609,7 @@ func (sl *Selector) canPromoteToTesting(
 	monitor *monitorCandidate,
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
-	existingMonitors []ntpdb.GetMonitorPriorityRow,
+	others []monitorCandidate,
 	emergencyOverride bool,
 ) bool {
 	// Must be globally active or testing
@@ -622,7 +624,7 @@ func (sl *Selector) canPromoteToTesting(
 	}
 
 	// Check constraints against testing state specifically
-	violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, existingMonitors)
+	violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, others)
 	return violation.Type == violationNone
 }
 
@@ -690,7 +692,6 @@ func (sl *Selector) checkConstraintResolution(
 	monitor monitorCandidate,
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
-	existingMonitors []ntpdb.GetMonitorPriorityRow,
 ) bool {
 	// Only check if monitor is currently paused due to unchangeable constraint
 	if monitor.ServerStatus != ntpdb.ServerScoresStatusPaused {

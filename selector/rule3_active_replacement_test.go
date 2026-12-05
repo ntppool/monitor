@@ -64,7 +64,6 @@ func TestRule3_ActiveTestingReplacement(t *testing.T) {
 		evaluatedMonitors: evaluatedMonitors,
 		server:            server,
 		accountLimits:     accountLimits,
-		assignedMonitors:  nil,
 		limits:            changeLimits{promotions: 4, activeRemovals: 2, testingRemovals: 2},
 		targetNumber:      7,
 		emergencyOverride: false,

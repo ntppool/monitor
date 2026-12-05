@@ -395,12 +395,13 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	accountLimitViolations := sl.checkAccountConstraintsIterative(assignedMonitors, server)
 
 	// Step 5: Evaluate all monitors against constraints
-	evaluatedMonitors := make([]evaluatedMonitor, 0, len(assignedMonitors))
+	monitors := make([]monitorCandidate, len(assignedMonitors))
+	for i, row := range assignedMonitors {
+		monitors[i] = convertMonitorPriorityToCandidate(row)
+	}
+	evaluatedMonitors := make([]evaluatedMonitor, 0, len(monitors))
 
-	// Process assigned monitors
-	for _, row := range assignedMonitors {
-		monitor := convertMonitorPriorityToCandidate(row)
-
+	for _, monitor := range monitors {
 		// Check non-account constraints for ALL monitors on EVERY run
 		// This allows us to detect when constraint rules change
 		var currentViolation *constraintViolation
@@ -411,7 +412,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		} else {
 			// Check other constraints (network, same account) but skip account limits
 			// since those are handled iteratively
-			currentViolation = sl.checkNonAccountConstraints(&monitor, server, assignedMonitors, monitor.ServerStatus)
+			currentViolation = sl.checkNonAccountConstraints(&monitor, server, monitors, monitor.ServerStatus)
 		}
 
 		if currentViolation.Type != violationNone && sl.metrics != nil {
@@ -431,7 +432,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		// itself makes (canPromoteToTesting).
 		if monitor.ServerStatus == ntpdb.ServerScoresStatusCandidate ||
 			monitor.ServerStatus == ntpdb.ServerScoresStatusReserve {
-			em.testingViolation = sl.checkConstraints(&monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, assignedMonitors)
+			em.testingViolation = sl.checkConstraints(&monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, monitors)
 		}
 		evaluatedMonitors = append(evaluatedMonitors, em)
 	}
@@ -472,7 +473,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		nearness[r.MonitorID] = r.Nearness
 	}
 	budget := sl.promotionBudgetFor(promotionCounts, evaluatedMonitors)
-	changes := sl.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, assignedMonitors, budget)
+	changes := sl.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, budget)
 	// The trial rule runs last, also in an emergency (when the rules above
 	// change nothing): a server with only reserve rows left needs a trial to
 	// get candidates.

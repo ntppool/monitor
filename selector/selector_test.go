@@ -86,7 +86,7 @@ func TestZeroActiveMonitorsWithConstraintViolations(t *testing.T) {
 		2: {AccountID: 2, MaxPerServer: 2, ActiveCount: 0, TestingCount: 2},
 	}
 
-	changes := sl.applySelectionRules(t.Context(), evaluatedMonitors, server, accountLimits, nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := sl.applySelectionRules(t.Context(), evaluatedMonitors, server, accountLimits, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Debug output
 	for _, change := range changes {
@@ -214,7 +214,7 @@ func TestIterativeAccountLimitEnforcement(t *testing.T) {
 		3: {AccountID: 3, MaxPerServer: 2, ActiveCount: 1, TestingCount: 0},
 	}
 
-	changes := sl.applySelectionRules(t.Context(), evaluatedMonitors, server, accountLimits, nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := sl.applySelectionRules(t.Context(), evaluatedMonitors, server, accountLimits, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Debug output
 	for _, change := range changes {
@@ -296,7 +296,7 @@ func TestEmergencyOverrideBehavior(t *testing.T) {
 		3: {AccountID: 3, MaxPerServer: 1, ActiveCount: 0, TestingCount: 1},
 	}
 
-	changes := sl.applySelectionRules(t.Context(), evaluatedMonitors, server, accountLimits, nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := sl.applySelectionRules(t.Context(), evaluatedMonitors, server, accountLimits, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Check emergency promotions
 	emergencyPromotions := 0
@@ -369,13 +369,13 @@ func TestPromotionConstraintChecking(t *testing.T) {
 	}
 
 	// Create some dummy assigned monitors for the constraint check
-	assignedMonitors := []ntpdb.GetMonitorPriorityRow{}
+	var others []monitorCandidate
 
 	// Should be able to promote to active
-	canPromote := sl.canPromoteToActive(monitor, server, accountLimits, assignedMonitors, false)
+	canPromote := sl.canPromoteToActive(monitor, server, accountLimits, others, false)
 	if !canPromote {
 		// Add debug output
-		violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusActive, assignedMonitors)
+		violation := sl.checkConstraints(monitor, server, accountLimits, ntpdb.ServerScoresStatusActive, others)
 		t.Errorf("Should be able to promote to active when active limit not reached. Violation: %+v", violation)
 	}
 
@@ -384,7 +384,7 @@ func TestPromotionConstraintChecking(t *testing.T) {
 	emptyLimits := map[int64]*accountLimit{
 		1: {AccountID: 1, MaxPerServer: 2, ActiveCount: 0, TestingCount: 0},
 	}
-	canPromoteEmpty := sl.canPromoteToActive(monitor, server, emptyLimits, assignedMonitors, false)
+	canPromoteEmpty := sl.canPromoteToActive(monitor, server, emptyLimits, others, false)
 	if !canPromoteEmpty {
 		t.Error("Should be able to promote to active with no existing monitors")
 	}
@@ -540,13 +540,13 @@ func TestRowsWithoutSamplesDontMoveSafeguards(t *testing.T) {
 			sl := &Selector{log: testLogger()}
 
 			base := tt.build(sl)
-			want := sl.applySelectionRules(t.Context(), base, server, map[int64]*accountLimit{}, nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, base))
+			want := sl.applySelectionRules(t.Context(), base, server, map[int64]*accountLimit{}, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, base))
 			if len(want) != tt.wantChanges {
 				t.Fatalf("rows with samples alone gave %d changes, want %d: %+v", len(want), tt.wantChanges, want)
 			}
 
 			all := append(append([]evaluatedMonitor{}, base...), noSamples(sl)...)
-			got := sl.applySelectionRules(t.Context(), all, server, map[int64]*accountLimit{}, nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, all))
+			got := sl.applySelectionRules(t.Context(), all, server, map[int64]*accountLimit{}, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, all))
 
 			if len(got) != len(want) {
 				t.Fatalf("with rows without samples: %d changes %+v, want %d %+v", len(got), got, len(want), want)
@@ -559,7 +559,7 @@ func TestRowsWithoutSamplesDontMoveSafeguards(t *testing.T) {
 
 			// reserve rows change nothing
 			all = append(all, reserves(sl)...)
-			gotReserve := sl.applySelectionRules(t.Context(), all, server, map[int64]*accountLimit{}, nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, all))
+			gotReserve := sl.applySelectionRules(t.Context(), all, server, map[int64]*accountLimit{}, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, all))
 			if !slices.Equal(gotReserve, want) {
 				t.Errorf("with reserve rows: changes %+v, want %+v", gotReserve, want)
 			}
@@ -616,7 +616,7 @@ func TestStoppedActiveMonitorsDemoted(t *testing.T) {
 				t.Errorf("server classified as looking bad with %d stopped active rows", tt.stopped)
 			}
 
-			changes := sl.applySelectionRules(t.Context(), rows, server, accountLimitsFor(rows), nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
+			changes := sl.applySelectionRules(t.Context(), rows, server, accountLimitsFor(rows), sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
 
 			demoted, promoted := 0, 0
 			for _, c := range changes {
@@ -679,7 +679,7 @@ func TestSilentActiveMonitorsAllDemoted(t *testing.T) {
 	promoted := 0
 	reviews := 0
 	for ; reviews < maxReviews && silentInService() > 0; reviews++ {
-		changes := sl.applySelectionRules(t.Context(), rows, server, accountLimitsFor(rows), nil, sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
+		changes := sl.applySelectionRules(t.Context(), rows, server, accountLimitsFor(rows), sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
 		if len(changes) == 0 {
 			t.Fatalf("review %d made no changes with %d silent rows in service", reviews+1, silentInService())
 		}

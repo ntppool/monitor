@@ -3,6 +3,7 @@ package selector
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"testing"
 
 	"go.ntppool.org/monitor/monitorsettings"
@@ -536,7 +537,7 @@ func TestSelectionRulesPromotionBudget(t *testing.T) {
 			sl := &Selector{log: slog.Default()}
 			changes := sl.applySelectionRules(
 				context.Background(), tt.rows, &serverInfo{ID: 1982},
-				map[int64]*accountLimit{}, nil, sl.promotionBudgetFor(tt.counts, tt.rows),
+				map[int64]*accountLimit{}, sl.promotionBudgetFor(tt.counts, tt.rows),
 			)
 			if got := countChanges(changes, candidate, testing_, tt.reason); got != tt.want {
 				t.Errorf("%q promotions = %d, want %d; changes: %+v", tt.reason, got, tt.want, changes)
@@ -601,7 +602,7 @@ func TestSelectionRulesNoDuplicatePromotion(t *testing.T) {
 	budget := sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows)
 	changes := sl.applySelectionRules(
 		context.Background(), rows, &serverInfo{ID: 1982},
-		map[int64]*accountLimit{}, nil, budget,
+		map[int64]*accountLimit{}, budget,
 	)
 
 	seen := map[int64]int{}
@@ -620,5 +621,66 @@ func TestSelectionRulesNoDuplicatePromotion(t *testing.T) {
 	}
 	if r := budget.refused(); len(r) != 0 {
 		t.Errorf("refusals = %+v, want none", r)
+	}
+}
+
+// Two candidates in the same /20 must not both be promoted to testing in one
+// review: at the next review each conflicts with the other and both are
+// demoted again. Server 68131 in prod lost two of its three daily fills this
+// way and was left without testing monitors.
+func TestSelectionRulesNetworkDiversityWithinReview(t *testing.T) {
+	tests := []struct {
+		name   string
+		active int
+		// candidate IPs, best first; candidate IDs start at 20
+		candidateIPs []string
+		want         []int64
+	}{
+		{
+			// Rule 5 promotes up to 2, Rule 6 the rest of the daily budget of 3
+			name:         "best two candidates share a /20",
+			active:       6,
+			candidateIPs: []string{"192.0.2.10", "192.0.2.11", "198.51.100.10"},
+			want:         []int64{20, 22},
+		},
+		{
+			// bootstrap mode: the budget doesn't limit Rule 6
+			name:         "bootstrap with two pairs",
+			active:       3,
+			candidateIPs: []string{"192.0.2.10", "192.0.2.11", "198.51.100.10", "198.51.100.11"},
+			want:         []int64{20, 22},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := budgetScenario(tt.active, 0, 0, 0, 0)
+			for i := range rows {
+				rows[i].monitor.IP = "203.0.113.1"
+			}
+			for i, ip := range tt.candidateIPs {
+				extra := budgetScenario(0, 0, 1, 0, 50+i)
+				extra[0].monitor.ID = int64(20 + i)
+				extra[0].monitor.IP = ip
+				rows = append(rows, extra[0])
+			}
+
+			sl := &Selector{log: slog.Default()}
+			changes := sl.applySelectionRules(
+				context.Background(), rows, &serverInfo{ID: 1982},
+				map[int64]*accountLimit{},
+				sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
+			)
+
+			var got []int64
+			for _, c := range changes {
+				if c.fromStatus == ntpdb.ServerScoresStatusCandidate && c.toStatus == ntpdb.ServerScoresStatusTesting {
+					got = append(got, c.monitorID)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("promoted to testing %v, want %v; changes: %+v", got, tt.want, changes)
+			}
+		})
 	}
 }

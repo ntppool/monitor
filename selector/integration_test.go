@@ -1232,3 +1232,110 @@ func TestGetTrialEndedSince(t *testing.T) {
 		t.Errorf("GetTrialEndedSince = %v, want [%d]", got, endedID)
 	}
 }
+
+// A review must not promote what the next review demotes again. Server 68131
+// in prod had its two best candidates, in the same /20, promoted to testing
+// in one review; the next review found them in conflict with each other and
+// moved both back to candidate.
+func TestNextReviewKeepsPromotions(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	// Ids outside 1000-9999 (CleanupTestData's range); delete only our rows.
+	const (
+		serverAccountID = 93300
+		activeAccountID = 93301 // first of three
+		pairAccountID   = 93304
+		otherAccountID  = 93305
+		serverID        = 93310
+		firstActiveID   = 93311 // six active monitors
+		pairFirstID     = 93320
+		pairSecondID    = 93321
+		otherID         = 93322
+	)
+	accountIDs := []int64{serverAccountID, activeAccountID, activeAccountID + 1, activeAccountID + 2, pairAccountID, otherAccountID}
+	monitorIDs := []int64{pairFirstID, pairSecondID, otherID}
+	for i := range int64(6) {
+		monitorIDs = append(monitorIDs, firstActiveID+i)
+	}
+	cleanup := func() {
+		cleanupReviewServer(t, tdb, serverID, monitorIDs, accountIDs)
+	}
+	cleanup()
+	defer cleanup()
+
+	for _, id := range accountIDs {
+		factory.CreateTestAccount(t, id, fmt.Sprintf("account-%d", id))
+	}
+	serverAccount := int64(serverAccountID)
+	factory.CreateTestServer(t, serverID, "198.51.100.1", "v4", &serverAccount)
+
+	now := time.Now()
+	samples := func(id int64, n int, rttMicros int32) {
+		for i := range n {
+			factory.CreateTestLogScore(t, serverID, id, 20, 1, &rttMicros, now.Add(-time.Duration(i)*time.Hour))
+		}
+	}
+
+	// six active monitors, each in its own /20, two per account
+	for i := range int64(6) {
+		id := firstActiveID + i
+		ip := fmt.Sprintf("198.18.%d.1", i*16)
+		factory.CreateTestMonitor(t, id, fmt.Sprintf("active-%d.test", i), activeAccountID+i/2, ip, "active")
+		factory.CreateTestServerScore(t, serverID, id, "active", 20)
+		samples(id, 12, 3000)
+	}
+
+	// The best two candidates share a /20; the third is in another one.
+	for _, c := range []struct {
+		id      int64
+		account int64
+		ip      string
+		rtt     int32
+	}{
+		{pairFirstID, pairAccountID, "192.0.2.10", 16000},
+		{pairSecondID, pairAccountID, "192.0.2.11", 16100},
+		{otherID, otherAccountID, "203.0.113.10", 30000},
+	} {
+		factory.CreateTestMonitor(t, c.id, fmt.Sprintf("candidate-%d.test", c.id), c.account, c.ip, "active")
+		factory.CreateTestServerScore(t, serverID, c.id, "candidate", 15)
+		samples(c.id, 12, c.rtt)
+	}
+
+	// The inserts above are neither promotions nor trial starts.
+	if _, err := tdb.Exec(tdb.Context(), `DELETE FROM server_scores_status_log WHERE server_id = $1`, serverID); err != nil {
+		t.Fatalf("clear status log: %v", err)
+	}
+
+	if !reviewServer(t, tdb, serverID).Changed {
+		t.Fatal("first review made no changes")
+	}
+	afterFirst := map[int64]ntpdb.ServerScoresStatus{
+		pairFirstID:  ntpdb.ServerScoresStatusTesting,
+		pairSecondID: ntpdb.ServerScoresStatusCandidate,
+		otherID:      ntpdb.ServerScoresStatusTesting,
+	}
+	assertServerStatuses(t, tdb, serverID, afterFirst)
+
+	// The second review may move the blocked candidate to reserve, but the
+	// promoted rows stay in testing.
+	reviewServer(t, tdb, serverID)
+	assertServerStatuses(t, tdb, serverID, map[int64]ntpdb.ServerScoresStatus{
+		pairFirstID: ntpdb.ServerScoresStatusTesting,
+		otherID:     ntpdb.ServerScoresStatusTesting,
+	})
+
+	var demoted int
+	err := tdb.QueryRow(tdb.Context(), `
+		SELECT count(*) FROM server_scores_status_log
+		 WHERE server_id = $1 AND old_status = 'testing' AND new_status = 'candidate'`,
+		serverID).Scan(&demoted)
+	if err != nil {
+		t.Fatalf("count demotions: %v", err)
+	}
+	if demoted != 0 {
+		t.Errorf("testing -> candidate demotions = %d, want 0", demoted)
+	}
+}

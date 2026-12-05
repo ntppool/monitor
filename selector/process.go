@@ -61,7 +61,7 @@ type selectionContext struct {
 	evaluatedMonitors []evaluatedMonitor
 	server            *serverInfo
 	accountLimits     map[int64]*accountLimit
-	assignedMonitors  []ntpdb.GetMonitorPriorityRow
+	planned           plannedRows
 	limits            changeLimits
 	targetNumber      int
 	emergencyOverride bool
@@ -414,7 +414,7 @@ func (sl *Selector) applyRule3TestingToActivePromotion(
 				monitor:           &em.monitor,
 				server:            selCtx.server,
 				workingLimits:     workingAccountLimits,
-				assignedMonitors:  selCtx.assignedMonitors,
+				planned:           selCtx.planned,
 				emergencyOverride: selCtx.emergencyOverride,
 				fromStatus:        ntpdb.ServerScoresStatusTesting,
 				toStatus:          ntpdb.ServerScoresStatusActive,
@@ -531,7 +531,7 @@ func (sl *Selector) applyRule5CandidateToTestingPromotion(
 				monitor:           &em.monitor,
 				server:            selCtx.server,
 				workingLimits:     workingAccountLimits,
-				assignedMonitors:  selCtx.assignedMonitors,
+				planned:           selCtx.planned,
 				emergencyOverride: selCtx.emergencyOverride,
 				fromStatus:        ntpdb.ServerScoresStatusCandidate,
 				toStatus:          ntpdb.ServerScoresStatusTesting,
@@ -722,7 +722,7 @@ func (sl *Selector) applyRule6BootstrapPromotion(
 					monitor:           &em.monitor,
 					server:            selCtx.server,
 					workingLimits:     workingAccountLimits,
-					assignedMonitors:  selCtx.assignedMonitors,
+					planned:           selCtx.planned,
 					emergencyOverride: selCtx.emergencyOverride,
 					fromStatus:        ntpdb.ServerScoresStatusCandidate,
 					toStatus:          ntpdb.ServerScoresStatusTesting,
@@ -779,7 +779,7 @@ func (sl *Selector) applyRule7ConstraintResolution(
 		}
 
 		// Check if constraints are now resolved
-		if sl.checkConstraintResolution(monitor, selCtx.server, selCtx.accountLimits, selCtx.assignedMonitors) {
+		if sl.checkConstraintResolution(monitor, selCtx.server, selCtx.accountLimits) {
 			changes = append(changes, statusChange{
 				monitorID:  monitor.ID,
 				fromStatus: ntpdb.ServerScoresStatusPaused,
@@ -939,7 +939,6 @@ func (sl *Selector) applySelectionRules(
 	evaluatedMonitors []evaluatedMonitor,
 	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
-	assignedMonitors []ntpdb.GetMonitorPriorityRow,
 	budget *promotionBudget,
 ) []statusChange {
 	// Categorize monitors by current status. Reserve rows are dropped and
@@ -1036,7 +1035,7 @@ func (sl *Selector) applySelectionRules(
 		evaluatedMonitors: evaluatedMonitors,
 		server:            server,
 		accountLimits:     accountLimits,
-		assignedMonitors:  assignedMonitors,
+		planned:           newPlannedRows(allEvaluated),
 		limits:            limits,
 		targetNumber:      targetNumber,
 		emergencyOverride: emergencyOverride,
@@ -1557,7 +1556,7 @@ func (sl *Selector) attemptPerformanceReplacement(
 				monitor:           &replacerMonitor.monitor,
 				server:            selCtx.server,
 				workingLimits:     tempWorkingLimits,
-				assignedMonitors:  selCtx.assignedMonitors,
+				planned:           selCtx.planned,
 				emergencyOverride: selCtx.emergencyOverride,
 				fromStatus:        replacerFromStatus,
 				toStatus:          replacerToStatus,

@@ -408,7 +408,7 @@ func TestSelectionRulesIgnoreReserve(t *testing.T) {
 	for i := range int64(150) {
 		rows = append(rows, sampledMonitor(sl, 5000+i, ntpdb.ServerScoresStatusReserve, true, 500))
 	}
-	changes := sl.applySelectionRules(context.Background(), rows, server, map[int64]*accountLimit{}, nil,
+	changes := sl.applySelectionRules(context.Background(), rows, server, map[int64]*accountLimit{},
 		sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
 	if len(changes) != 0 {
 		t.Errorf("reserve rows alone planned %+v, want nothing (no promotion to testing either)", changes)

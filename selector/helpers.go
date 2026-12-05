@@ -8,12 +8,40 @@ import (
 	"go.ntppool.org/monitor/ntpdb"
 )
 
+// plannedRows holds every row of a server with the status it has after the
+// promotions planned so far in the review. The constraint checks of the
+// rules read it, so a promotion sees the ones planned before it: two
+// candidates in the same diversity network aren't both promoted in one
+// review. Demotions aren't applied, so a row demoted in the review still
+// counts with its old status until the next review.
+type plannedRows []monitorCandidate
+
+// newPlannedRows returns the rows of evaluated as they are at the start of
+// the review.
+func newPlannedRows(evaluated []evaluatedMonitor) plannedRows {
+	rows := make(plannedRows, len(evaluated))
+	for i, em := range evaluated {
+		rows[i] = em.monitor
+	}
+	return rows
+}
+
+// setStatus records a planned status change of the row of monitor id.
+func (p plannedRows) setStatus(id int64, status ntpdb.ServerScoresStatus) {
+	for i := range p {
+		if p[i].ID == id {
+			p[i].ServerStatus = status
+			return
+		}
+	}
+}
+
 // promotionRequest represents all data needed for a monitor promotion attempt
 type promotionRequest struct {
 	monitor           *monitorCandidate
 	server            *serverInfo
 	workingLimits     map[int64]*accountLimit
-	assignedMonitors  []ntpdb.GetMonitorPriorityRow
+	planned           plannedRows
 	emergencyOverride bool
 	fromStatus        ntpdb.ServerScoresStatus
 	toStatus          ntpdb.ServerScoresStatus
@@ -38,9 +66,9 @@ func (sl *Selector) attemptPromotion(req promotionRequest) promotionResult {
 
 	switch req.toStatus {
 	case ntpdb.ServerScoresStatusActive:
-		canPromote = sl.canPromoteToActive(req.monitor, req.server, req.workingLimits, req.assignedMonitors, req.emergencyOverride)
+		canPromote = sl.canPromoteToActive(req.monitor, req.server, req.workingLimits, req.planned, req.emergencyOverride)
 	case ntpdb.ServerScoresStatusTesting:
-		canPromote = sl.canPromoteToTesting(req.monitor, req.server, req.workingLimits, req.assignedMonitors, req.emergencyOverride)
+		canPromote = sl.canPromoteToTesting(req.monitor, req.server, req.workingLimits, req.planned, req.emergencyOverride)
 	default:
 		return promotionResult{success: false}
 	}
@@ -55,6 +83,7 @@ func (sl *Selector) attemptPromotion(req promotionRequest) promotionResult {
 		return promotionResult{success: false, budgetRefused: true}
 	}
 	req.budget.record(req.toStatus)
+	req.planned.setStatus(req.monitor.ID, req.toStatus)
 
 	reason := req.baseReason
 	if req.emergencyOverride {

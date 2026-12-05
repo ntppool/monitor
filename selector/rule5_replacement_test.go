@@ -79,7 +79,7 @@ func TestRule5_CandidateToTestingReplacement(t *testing.T) {
 	server := &serverInfo{ID: 1982}
 	accountLimits := make(map[int64]*accountLimit)
 
-	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, nil, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Debug: Log scenario setup
 	activeCount := 0
@@ -207,7 +207,7 @@ func TestRule5_NoReplacementWhenTestingBetter(t *testing.T) {
 	server := &serverInfo{ID: 1982}
 	accountLimits := make(map[int64]*accountLimit)
 
-	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, nil, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Should have no replacements since candidates are worse than testing monitors
 	replacementPromotions := 0
@@ -294,7 +294,7 @@ func TestRule5_CapacityPromotionStillWorks(t *testing.T) {
 	server := &serverInfo{ID: 1982}
 	accountLimits := make(map[int64]*accountLimit)
 
-	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, nil, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Should have capacity-based promotions (testing pool has room)
 	capacityPromotions := 0
@@ -390,7 +390,7 @@ func TestRule5_ConstraintRespectedInReplacements(t *testing.T) {
 		},
 	}
 
-	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, nil, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Should have no replacements due to account constraint violation
 	replacementPromotions := 0
@@ -756,7 +756,7 @@ func TestRule5_RealWorldAccount351Scenario(t *testing.T) {
 		},
 	}
 
-	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, nil, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
+	changes := s.applySelectionRules(ctx, evaluatedMonitors, server, accountLimits, s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, evaluatedMonitors))
 
 	// Debug logging
 	t.Logf("=== Real World Account 351 Scenario Test ===")
