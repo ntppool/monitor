@@ -36,6 +36,6 @@ PGPASSWORD="$DB_PASSWORD" psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -c '\dt
 
 # Run only the integration tests
 echo "Running integration tests..."
-go test -tags=integration -v ./scorer/... ./selector/... -run Integration
+go test -tags=integration -count=1 -v ./scorer/... ./selector/... -run Integration
 
 echo "=== Test complete ==="

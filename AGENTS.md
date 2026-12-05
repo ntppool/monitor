@@ -212,7 +212,7 @@ make test           # Run comprehensive test suite
 - **Port conflict detection**: Checks for existing database on port 5432
 - **Guidance**: Use `make test-db-stop` first if port conflicts occur
 - **Cleanup**: Automatically cleans up its own database container
-- **Alternative**: Use `make test-db-start && go test ./scorer -tags=integration -v`
+- **Alternative**: Use `make test-db-start && go test ./scorer -tags=integration -count=1 -v`
 
 ### Testing Workflow Examples
 
@@ -225,9 +225,9 @@ make test               # Final validation before commit
 
 **Database testing workflow:**
 ```bash
-make test-db-start      # Start persistent test database
-go test ./ntpdb -v      # Test specific package with database
-make test-db-stop       # Clean up when done
+make test-db-start                             # Start persistent test database
+go test ./ntpdb -tags=integration -count=1 -v  # Test specific package with database
+make test-db-stop                              # Clean up when done
 ```
 
 **CI debugging workflow:**
@@ -240,7 +240,7 @@ make test-ci-local      # Replicate CI environment
 ```bash
 # Option 1: Using make targets
 make test-db-start
-go test ./scorer -tags=integration -v
+go test ./scorer -tags=integration -count=1 -v
 
 # Option 2: Using specialized script (handles its own database)
 ./scripts/test-scorer-integration.sh

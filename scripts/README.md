@@ -50,7 +50,7 @@ The `test-db.sh` script manages a PostgreSQL database for integration testing:
 - Test individual functions and components
 - Run in < 5 seconds
 
-### Integration Tests (`go test ./... -tags=integration`)
+### Integration Tests (`go test ./... -tags=integration -count=1`)
 - Real database interactions
 - End-to-end component testing
 - Full selector algorithm testing
@@ -191,7 +191,7 @@ go test ./scorer/cmd -tags=load -v -run=TestSelector_LoadTest
 go test ./scorer/cmd -v -run=TestSpecificTest
 
 # Run with database debugging
-TEST_DATABASE_URL="..." go test ./scorer/cmd -tags=integration -v
+TEST_DATABASE_URL="..." go test ./scorer/cmd -tags=integration -count=1 -v
 
 # Check test data
 ./scripts/test-db.sh shell

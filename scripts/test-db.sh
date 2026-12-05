@@ -171,7 +171,7 @@ show_connection_info() {
     echo
     echo "To run integration tests:"
     echo "  export TEST_DATABASE_URL=\"postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=disable\""
-    echo "  go test ./scorer -tags=integration -v"
+    echo "  go test ./scorer -tags=integration -count=1 -v"
     echo
     echo "To connect with psql client:"
     echo "  psql postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"

@@ -42,7 +42,7 @@ print_status "Setting up test database..."
 # Run the integration tests
 print_status "Running scorer integration tests..."
 TEST_DATABASE_URL="postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=disable" \
-    go test ./scorer -tags=integration -v "$@"
+    go test ./scorer -tags=integration -count=1 -v "$@"
 
 EXIT_CODE=$?
 
