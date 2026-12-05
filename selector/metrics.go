@@ -28,6 +28,9 @@ type Metrics struct {
 	ChangesApplied    prometheus.Counter
 	ChangesFailed     prometheus.Counter
 
+	// Server reviews rolled back after a deadlock or serialization failure
+	ReviewsFailed *prometheus.CounterVec
+
 	// Monitor pool health
 	ServerMonitors *prometheus.HistogramVec
 	MonitorServers *monitorServersCollector
@@ -89,6 +92,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			},
 		),
 
+		ReviewsFailed: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "selector_reviews_failed_total",
+				Help: "Total number of server reviews that failed with a deadlock or serialization failure and were rolled back, by reason (deadlock, serialization)",
+			},
+			[]string{"reason"},
+		),
+
 		ServerMonitors: prometheus.NewHistogramVec(
 			prometheus.HistogramOpts{
 				Name:    "selector_server_monitors",
@@ -109,6 +120,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.MonitorsEvaluated,
 		m.ChangesApplied,
 		m.ChangesFailed,
+		m.ReviewsFailed,
 		m.ServerMonitors,
 		m.MonitorServers,
 	)
@@ -191,12 +203,11 @@ func (m *Metrics) TrackServerMonitorCounts(counts map[ntpdb.ServerScoresStatus]i
 // RecordProcessingMetrics records various processing metrics for a server
 func (m *Metrics) RecordProcessingMetrics(
 	duration float64,
-	evaluatedCount, appliedChanges, failedChanges int,
+	evaluatedCount, appliedChanges int,
 ) {
 	m.ProcessDuration.Observe(duration)
 	m.MonitorsEvaluated.Add(float64(evaluatedCount))
 	m.ChangesApplied.Add(float64(appliedChanges))
-	m.ChangesFailed.Add(float64(failedChanges))
 }
 
 // monitorServersCollector exports selector_monitor_servers, the number of

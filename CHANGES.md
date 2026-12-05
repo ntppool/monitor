@@ -22,6 +22,8 @@
 - Fix: two candidates in the same diversity network (/20 for IPv4, /44 for IPv6) could both be promoted to testing in one review. The next review found them in conflict with each other and moved both back to candidate. That used two of the server's three daily promotions into testing and could leave it without testing monitors for most of a day. A promotion now sees the promotions made before it in the same review.
 - When two active or testing monitors are in the same diversity network, only the worse one is demoted; before, both were. An active monitor keeps its place over a testing one. This is how account limits already work.
 - A server with no active monitors no longer gets promotions that break a constraint (network, account, account limit, diversity). The next review demoted such a monitor again, so the server cycled between promoting and demoting the same monitors without gaining one.
+- Fix: a Postgres deadlock or serialization failure in one server's review made the selector exit. Each server is now reviewed in its own transaction; before, up to 10 servers shared one. Such a review is rolled back and logged at ERROR, and the server is reviewed again a minute later. The new `selector_reviews_failed_total` counts them by `reason` (`deadlock`, `serialization`). Other errors still make the selector exit.
+- A review stops at the first database error, in a status change or in recording constraint violations, and is rolled back. Before, it logged the error and went on in the aborted transaction, where every later statement failed.
 
 ## v4.3.1
 

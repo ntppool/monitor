@@ -1598,6 +1598,24 @@ func (q *Queries) UpdateServerStratum(ctx context.Context, arg UpdateServerStrat
 	return err
 }
 
+const updateServersMonitorNextReview = `-- name: UpdateServersMonitorNextReview :exec
+UPDATE servers_monitor_review
+  SET next_review = $1
+  WHERE server_id = $2
+`
+
+type UpdateServersMonitorNextReviewParams struct {
+	NextReview pgtype.Timestamptz `json:"next_review"`
+	ServerID   int64              `json:"server_id"`
+}
+
+// Sets the next review without recording a review, for a review that
+// failed and was rolled back.
+func (q *Queries) UpdateServersMonitorNextReview(ctx context.Context, arg UpdateServersMonitorNextReviewParams) error {
+	_, err := q.db.Exec(ctx, updateServersMonitorNextReview, arg.NextReview, arg.ServerID)
+	return err
+}
+
 const updateServersMonitorReview = `-- name: UpdateServersMonitorReview :exec
 UPDATE servers_monitor_review
   SET last_review = NOW(), next_review = $1

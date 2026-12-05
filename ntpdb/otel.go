@@ -1405,6 +1405,34 @@ func (_d QuerierTxWithTracing) UpdateServerStratum(ctx context.Context, arg Upda
 	return _d.QuerierTx.UpdateServerStratum(ctx, arg)
 }
 
+// UpdateServersMonitorNextReview implements QuerierTx
+func (_d QuerierTxWithTracing) UpdateServersMonitorNextReview(ctx context.Context, arg UpdateServersMonitorNextReviewParams) (err error) {
+	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.UpdateServersMonitorNextReview")
+	defer func() {
+		if _d._spanDecorator != nil {
+			_d._spanDecorator(_span, map[string]interface{}{
+				"ctx": ctx,
+				"arg": arg}, map[string]interface{}{
+				"err": err})
+		} else if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// ErrNoRows is not an error condition, just indicates no data found
+				return
+			}
+
+			_span.RecordError(err)
+			_span.SetStatus(_codes.Error, err.Error())
+			_span.SetAttributes(
+				attribute.String("event", "error"),
+				attribute.String("message", err.Error()),
+			)
+		}
+
+		_span.End()
+	}()
+	return _d.QuerierTx.UpdateServersMonitorNextReview(ctx, arg)
+}
+
 // UpdateServersMonitorReview implements QuerierTx
 func (_d QuerierTxWithTracing) UpdateServersMonitorReview(ctx context.Context, arg UpdateServersMonitorReviewParams) (err error) {
 	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.UpdateServersMonitorReview")

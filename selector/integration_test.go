@@ -97,7 +97,7 @@ func cleanupReviewServer(t *testing.T, tdb *testutil.TestDB, serverID int64, mon
 // newTestSelector returns a selector without a settings watcher.
 func newTestSelector(t *testing.T, tdb *testutil.TestDB) *Selector {
 	t.Helper()
-	return &Selector{ctx: tdb.Context(), log: testutil.NewTestLogger(t).Logger()}
+	return &Selector{ctx: tdb.Context(), dbconn: tdb.Pool, log: testutil.NewTestLogger(t).Logger()}
 }
 
 // reviewServer runs one review of the server in a transaction.

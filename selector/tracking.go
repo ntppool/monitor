@@ -1,6 +1,8 @@
 package selector
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -8,8 +10,11 @@ import (
 	"go.ntppool.org/monitor/ntpdb"
 )
 
-// trackConstraintViolations updates the database with current constraint violations
+// trackConstraintViolations updates the database with current constraint
+// violations. It returns the first database error: the transaction is
+// aborted then.
 func (sl *Selector) trackConstraintViolations(
+	ctx context.Context,
 	db ntpdb.QuerierTx,
 	serverID int64,
 	evaluatedMonitors []evaluatedMonitor,
@@ -79,35 +84,26 @@ func (sl *Selector) trackConstraintViolations(
 		if shouldUpdate {
 			if violation.Type == violationNone {
 				// Clear violation
-				err := db.ClearServerScoreConstraintViolation(sl.ctx, ntpdb.ClearServerScoreConstraintViolationParams{
+				err := db.ClearServerScoreConstraintViolation(ctx, ntpdb.ClearServerScoreConstraintViolationParams{
 					ServerID:  serverID,
 					MonitorID: monitor.ID,
 				})
 				if err != nil {
-					sl.log.Error("failed to clear constraint violation",
-						"serverID", serverID,
-						"monitorID", monitor.ID,
-						"error", err)
-					continue
+					return fmt.Errorf("clear constraint violation of monitor %d: %w", monitor.ID, err)
 				}
 				sl.log.Debug("cleared constraint violation",
 					"serverID", serverID,
 					"monitorID", monitor.ID)
 			} else {
 				// Update violation
-				err := db.UpdateServerScoreConstraintViolation(sl.ctx, ntpdb.UpdateServerScoreConstraintViolationParams{
+				err := db.UpdateServerScoreConstraintViolation(ctx, ntpdb.UpdateServerScoreConstraintViolationParams{
 					ConstraintViolationType:  newViolationType,
 					ConstraintViolationSince: newViolationSince,
 					ServerID:                 serverID,
 					MonitorID:                monitor.ID,
 				})
 				if err != nil {
-					sl.log.Error("failed to update constraint violation",
-						"serverID", serverID,
-						"monitorID", monitor.ID,
-						"violationType", violation.Type,
-						"error", err)
-					continue
+					return fmt.Errorf("update constraint violation of monitor %d: %w", monitor.ID, err)
 				}
 				sl.log.Debug("updated constraint violation",
 					"serverID", serverID,
@@ -117,32 +113,23 @@ func (sl *Selector) trackConstraintViolations(
 
 			// If this is an unchangeable constraint, pause the monitor
 			if shouldPause {
-				err := db.UpdateServerScoreStatus(sl.ctx, ntpdb.UpdateServerScoreStatusParams{
+				err := db.UpdateServerScoreStatus(ctx, ntpdb.UpdateServerScoreStatusParams{
 					Status:    ntpdb.ServerScoresStatusPaused,
 					MonitorID: monitor.ID,
 					ServerID:  serverID,
 				})
 				if err != nil {
-					sl.log.Error("failed to pause monitor for unchangeable constraint",
-						"serverID", serverID,
-						"monitorID", monitor.ID,
-						"violationType", violation.Type,
-						"error", err)
-					continue
+					return fmt.Errorf("pause monitor %d for %s constraint: %w", monitor.ID, violation.Type, err)
 				}
 
 				// Update pause reason and last constraint check
-				err = db.UpdateServerScorePauseReason(sl.ctx, ntpdb.UpdateServerScorePauseReasonParams{
+				err = db.UpdateServerScorePauseReason(ctx, ntpdb.UpdateServerScorePauseReasonParams{
 					PauseReason: pgtype.Text{String: string(pauseConstraintViolation), Valid: true},
 					ServerID:    serverID,
 					MonitorID:   monitor.ID,
 				})
 				if err != nil {
-					sl.log.Error("failed to update pause reason",
-						"serverID", serverID,
-						"monitorID", monitor.ID,
-						"error", err)
-					continue
+					return fmt.Errorf("update pause reason of monitor %d: %w", monitor.ID, err)
 				}
 
 				sl.log.Info("paused monitor due to unchangeable constraint",
@@ -157,8 +144,11 @@ func (sl *Selector) trackConstraintViolations(
 	return nil
 }
 
-// updateConstraintCheckTimestamps updates the last_constraint_check timestamp for evaluated paused monitors
+// updateConstraintCheckTimestamps updates the last_constraint_check
+// timestamp for evaluated paused monitors. It returns the first database
+// error.
 func (sl *Selector) updateConstraintCheckTimestamps(
+	ctx context.Context,
 	db ntpdb.QuerierTx,
 	serverID int64,
 	evaluatedPausedMonitors []evaluatedMonitor,
@@ -177,16 +167,12 @@ func (sl *Selector) updateConstraintCheckTimestamps(
 
 		// Check if we evaluated this monitor for constraint resolution
 		if sl.shouldCheckConstraintResolution(monitor, pauseReasonValue) {
-			err := db.UpdateServerScoreLastConstraintCheck(sl.ctx, ntpdb.UpdateServerScoreLastConstraintCheckParams{
+			err := db.UpdateServerScoreLastConstraintCheck(ctx, ntpdb.UpdateServerScoreLastConstraintCheckParams{
 				ServerID:  serverID,
 				MonitorID: monitor.ID,
 			})
 			if err != nil {
-				sl.log.Error("failed to update last constraint check",
-					"serverID", serverID,
-					"monitorID", monitor.ID,
-					"error", err)
-				continue
+				return fmt.Errorf("update last constraint check of monitor %d: %w", monitor.ID, err)
 			}
 		}
 	}

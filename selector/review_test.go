@@ -1,9 +1,12 @@
 package selector
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.ntppool.org/monitor/monitorsettings"
 )
 
@@ -27,6 +30,27 @@ func TestNextReviewIn(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := nextReviewIn(tt.in, s); got != tt.want {
 				t.Errorf("nextReviewIn(%+v) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRetryReason(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"deadlock", &pgconn.PgError{Code: "40P01"}, "deadlock"},
+		{"wrapped deadlock", fmt.Errorf("review server 1: %w", &pgconn.PgError{Code: "40P01"}), "deadlock"},
+		{"serialization failure", &pgconn.PgError{Code: "40001"}, "serialization"},
+		{"aborted transaction", &pgconn.PgError{Code: "25P02"}, ""},
+		{"not a Postgres error", errors.New("conn closed"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := retryReason(tt.err); got != tt.want {
+				t.Errorf("retryReason(%v) = %q, want %q", tt.err, got, tt.want)
 			}
 		})
 	}

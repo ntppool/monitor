@@ -2,13 +2,20 @@ package selector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.ntppool.org/common/database"
 	"go.ntppool.org/monitor/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"
 )
+
+// reviewRetryDelay is the time until the next review of a server whose
+// review failed and was rolled back.
+const reviewRetryDelay = time.Minute
 
 // reviewOutcome is what one review of a server found, used to pick the time
 // of the next review.
@@ -33,6 +40,69 @@ func nextReviewIn(o reviewOutcome, s monitorsettings.MonitorSettings) time.Durat
 	}
 }
 
+// reviewServers reviews each server in its own transaction and returns the
+// number of reviews that were committed. A review that fails with a
+// deadlock or serialization failure is rolled back, logged and scheduled
+// again after reviewRetryDelay, and the other servers are still reviewed.
+// Any other error is returned.
+func (sl *Selector) reviewServers(ctx context.Context, ids []int64) (int, error) {
+	reviewed := 0
+	for _, serverID := range ids {
+		_, err := sl.reviewServer(ctx, serverID)
+		if err == nil {
+			reviewed++
+			continue
+		}
+		reason := retryReason(err)
+		if reason == "" || ctx.Err() != nil {
+			return reviewed, err
+		}
+
+		sl.log.ErrorContext(ctx, "server review failed and was rolled back",
+			"serverID", serverID,
+			"reason", reason,
+			"retryIn", reviewRetryDelay,
+			"error", err)
+		if sl.metrics != nil {
+			sl.metrics.ReviewsFailed.WithLabelValues(reason).Inc()
+		}
+		if err := sl.scheduleRetry(ctx, serverID); err != nil {
+			return reviewed, err
+		}
+	}
+	return reviewed, nil
+}
+
+// reviewServer reviews one server and schedules its next review in one
+// transaction.
+func (sl *Selector) reviewServer(ctx context.Context, serverID int64) (reviewOutcome, error) {
+	var outcome reviewOutcome
+	err := database.WithTransaction(ctx, ntpdb.New(sl.dbconn), func(ctx context.Context, db ntpdb.QuerierTx) error {
+		var err error
+		outcome, err = sl.processServer(ctx, db, serverID)
+		if err != nil {
+			return fmt.Errorf("review server %d: %w", serverID, err)
+		}
+		return sl.scheduleNextReview(ctx, db, serverID, outcome)
+	})
+	return outcome, err
+}
+
+// retryReason returns "deadlock" or "serialization" for the Postgres errors
+// a later review can get past, and "" for other errors.
+func retryReason(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "40P01": // deadlock_detected
+			return "deadlock"
+		case "40001": // serialization_failure, with a stricter isolation level than read committed
+			return "serialization"
+		}
+	}
+	return ""
+}
+
 // scheduleNextReview records the review and sets the time of the next one.
 func (sl *Selector) scheduleNextReview(ctx context.Context, db ntpdb.QuerierTx, serverID int64, o reviewOutcome) error {
 	next := pgtype.Timestamptz{Time: time.Now().Add(nextReviewIn(o, sl.currentSettings())), Valid: true}
@@ -54,6 +124,20 @@ func (sl *Selector) scheduleNextReview(ctx context.Context, db ntpdb.QuerierTx, 
 	})
 	if err != nil {
 		return fmt.Errorf("schedule review of server %d: %w", serverID, err)
+	}
+	return nil
+}
+
+// scheduleRetry sets the next review of a server whose review was rolled
+// back to reviewRetryDelay from now, outside the rolled-back transaction.
+// last_review is left alone.
+func (sl *Selector) scheduleRetry(ctx context.Context, serverID int64) error {
+	err := ntpdb.New(sl.dbconn).UpdateServersMonitorNextReview(ctx, ntpdb.UpdateServersMonitorNextReviewParams{
+		ServerID:   serverID,
+		NextReview: pgtype.Timestamptz{Time: time.Now().Add(reviewRetryDelay), Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("schedule retry of server %d: %w", serverID, err)
 	}
 	return nil
 }

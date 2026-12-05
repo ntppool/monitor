@@ -350,6 +350,13 @@ UPDATE servers_monitor_review
   SET last_review = NOW(), next_review = $1
   WHERE server_id = $2;
 
+-- name: UpdateServersMonitorNextReview :exec
+-- Sets the next review without recording a review, for a review that
+-- failed and was rolled back.
+UPDATE servers_monitor_review
+  SET next_review = $1
+  WHERE server_id = $2;
+
 -- name: UpdateServersMonitorReviewChanged :exec
 UPDATE servers_monitor_review
   SET last_review = NOW(), last_change = NOW(), next_review = $1

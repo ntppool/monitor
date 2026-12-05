@@ -159,18 +159,7 @@ func run(ctx context.Context, configFile string, continuous bool, metricsPort in
 	if serverID != nil {
 		log.InfoContext(ctx, "processing single server", "serverID", *serverID)
 
-		db := ntpdb.New(sl.dbconn)
-		var outcome reviewOutcome
-		err := database.WithTransaction(ctx, db, func(ctx context.Context, db ntpdb.QuerierTx) error {
-			var err error
-			outcome, err = sl.processServer(ctx, db, *serverID)
-			if err != nil {
-				return fmt.Errorf("failed to process server %d: %w", *serverID, err)
-			}
-
-			// Update review timestamp like the main Run() method does
-			return sl.scheduleNextReview(ctx, db, *serverID, outcome)
-		})
+		outcome, err := sl.reviewServer(ctx, *serverID)
 		if err != nil {
 			return err
 		}
@@ -293,45 +282,17 @@ func (sl *Selector) updateMonitorServerCounts(ctx context.Context) error {
 	return nil
 }
 
-// Run processes all servers that need monitor review
+// Run reviews the servers that are due, each in its own transaction (see
+// reviewServers), and returns the number of reviews that were committed.
 func (sl *Selector) Run() (int, error) {
 	ctx, cancel := context.WithCancel(sl.ctx)
 	defer cancel()
 
-	var count int
-	db := ntpdb.New(sl.dbconn)
-	err := database.WithTransaction(ctx, db, func(ctx context.Context, db ntpdb.QuerierTx) error {
-		ids, err := db.GetServersMonitorReview(ctx)
-		if err != nil {
-			return err
-		}
-
-		count = 0
-		for _, serverID := range ids {
-			outcome, err := sl.processServer(ctx, db, serverID)
-			if err != nil {
-				// todo: rollback transaction here? Save that we did a review anyway?
-				sl.log.Warn("could not process selection of monitors", "serverID", serverID, "err", err)
-			}
-			count++
-
-			// A failed review is scheduled like one without changes. That
-			// holds for errors that leave the transaction usable. A SQL
-			// error inside processServer aborts the pgx transaction, so the
-			// schedule call fails too and Run returns the error with the
-			// whole batch rolled back.
-			if err := sl.scheduleNextReview(ctx, db, serverID, outcome); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
+	ids, err := ntpdb.New(sl.dbconn).GetServersMonitorReview(ctx)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("get servers to review: %w", err)
 	}
-
-	return count, nil
+	return sl.reviewServers(ctx, ids)
 }
 
 // ProcessServerSimulation runs the selection algorithm for a single server in simulation mode
@@ -517,34 +478,30 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		monitorMap[em.monitor.ID] = &em.monitor
 	}
 
+	// A failed change aborts the transaction, so the rest can't be applied
+	// either; the caller rolls back the review.
 	changeCount := 0
-	failedChanges := 0
 	for _, change := range changes {
 		monitor := monitorMap[change.monitorID]
 		if err := sl.applyStatusChange(ctx, db, serverID, change, monitor); err != nil {
-			failedChanges++
-			sl.log.Error("failed to apply status change",
-				"serverID", serverID,
-				"monitorID", change.monitorID,
-				"from", change.fromStatus,
-				"to", change.toStatus,
-				"error", err)
-			// Continue with other changes
-		} else {
-			changeCount++
-			sl.log.Info("applied status change",
-				"serverID", serverID,
-				"monitorID", change.monitorID,
-				"from", change.fromStatus,
-				"to", change.toStatus,
-				"reason", change.reason)
+			if sl.metrics != nil {
+				sl.metrics.ChangesFailed.Inc()
+			}
+			return reviewOutcome{}, fmt.Errorf("change monitor %d from %s to %s: %w",
+				change.monitorID, change.fromStatus, change.toStatus, err)
 		}
+		changeCount++
+		sl.log.InfoContext(ctx, "applied status change",
+			"serverID", serverID,
+			"monitorID", change.monitorID,
+			"from", change.fromStatus,
+			"to", change.toStatus,
+			"reason", change.reason)
 	}
 
 	// Track constraint violations
-	if err := sl.trackConstraintViolations(db, serverID, evaluatedMonitors); err != nil {
-		sl.log.Error("failed to track constraint violations", "error", err)
-		// Don't fail the whole operation for tracking errors
+	if err := sl.trackConstraintViolations(ctx, db, serverID, evaluatedMonitors); err != nil {
+		return reviewOutcome{}, fmt.Errorf("track constraint violations: %w", err)
 	}
 
 	// Update constraint check timestamps for evaluated paused monitors
@@ -555,9 +512,8 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		}
 	}
 	if len(pausedMonitors) > 0 {
-		if err := sl.updateConstraintCheckTimestamps(db, serverID, pausedMonitors); err != nil {
-			sl.log.Error("failed to update constraint check timestamps", "error", err)
-			// Don't fail the whole operation for tracking errors
+		if err := sl.updateConstraintCheckTimestamps(ctx, db, serverID, pausedMonitors); err != nil {
+			return reviewOutcome{}, fmt.Errorf("update constraint check timestamps: %w", err)
 		}
 	}
 
@@ -575,7 +531,6 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 			duration,
 			len(evaluatedMonitors),
 			changeCount,
-			failedChanges,
 		)
 
 		sl.metrics.TrackServerMonitorCounts(statusCounts)
@@ -588,8 +543,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 		"evaluatedMonitors", len(evaluatedMonitors),
 		"pausedMonitors", len(pausedMonitors),
 		"plannedChanges", len(changes),
-		"appliedChanges", changeCount,
-		"failedChanges", failedChanges)
+		"appliedChanges", changeCount)
 
 	return reviewOutcome{Changed: changeCount > 0, Mode: mode}, nil
 }

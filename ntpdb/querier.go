@@ -104,6 +104,9 @@ type Querier interface {
 	UpdateServerScoreStatus(ctx context.Context, arg UpdateServerScoreStatusParams) error
 	UpdateServerScoreStratum(ctx context.Context, arg UpdateServerScoreStratumParams) error
 	UpdateServerStratum(ctx context.Context, arg UpdateServerStratumParams) error
+	// Sets the next review without recording a review, for a review that
+	// failed and was rolled back.
+	UpdateServersMonitorNextReview(ctx context.Context, arg UpdateServersMonitorNextReviewParams) error
 	UpdateServersMonitorReview(ctx context.Context, arg UpdateServersMonitorReviewParams) error
 	UpdateServersMonitorReviewChanged(ctx context.Context, arg UpdateServersMonitorReviewChangedParams) error
 }

@@ -83,7 +83,15 @@ Time spent processing one server.
 #### `selector_monitors_evaluated_total`, `selector_changes_applied_total`, `selector_changes_failed_total`
 **Type**: Counter
 
-Monitors evaluated, and status changes applied or failed.
+Monitors evaluated, and status changes applied or failed. A failed change
+ends the review and rolls it back, including the changes applied before it.
+
+#### `selector_reviews_failed_total`
+**Type**: Counter
+**Labels**: `reason` (`deadlock`, `serialization`)
+
+Server reviews rolled back after a Postgres deadlock or serialization
+failure. The server is reviewed again a minute later (see Review Cadence).
 
 ## Monitor Identification
 
@@ -260,6 +268,11 @@ bad (more than half of its active monitors with samples are unhealthy) uses
 the normal times, since more reviews won't help. The values are in
 `system_settings("monitors")`; a value below 1m falls back to the default.
 Deleted servers aren't reviewed.
+
+Each server is reviewed in its own transaction. A review that fails with a
+deadlock or serialization failure is rolled back and the server is reviewed
+again 1m later (`reviewRetryDelay`); `last_review` is left alone. Any other
+error in a review makes the selector exit.
 
 ## Implementation Notes
 
