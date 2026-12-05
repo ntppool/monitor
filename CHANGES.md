@@ -26,6 +26,7 @@
 - A server with no active monitors no longer gets promotions that break a constraint (network, account, account limit, diversity). The next review demoted such a monitor again, so the server cycled between promoting and demoting the same monitors without gaining one.
 - Fix: a Postgres deadlock or serialization failure in one server's review made the selector exit. Each server is now reviewed in its own transaction; before, up to 10 servers shared one. Such a review is rolled back and logged at ERROR, and the server is reviewed again a minute later. The new `selector_reviews_failed_total` counts them by `reason` (`deadlock`, `serialization`). Other errors still make the selector exit.
 - A review stops at the first database error, in a status change or in recording constraint violations, and is rolled back. Before, it logged the error and went on in the aborted transaction, where every later statement failed.
+- Fix: monitors that tied on every ranking key ranked in no fixed order, so which of them the selector promoted could change from one review to the next. Priority and RTT are compared in whole milliseconds, so monitors less than a millisecond apart often tied. The lower monitor id now wins a tie.
 
 ### Agent
 - After an empty batch the agent waits 3 seconds, or the `monitor-api` idle hint, and 1.5 times longer after each empty batch, up to 2 minutes (±30%). It keeps that pace until it gets work. Before, it started over at 3 seconds after 15 minutes of empty batches.
