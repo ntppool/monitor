@@ -257,6 +257,7 @@ SELECT m.id_token, m.tls_name, ss.status, count(*) AS servers
   INNER JOIN servers s ON s.id = ss.server_id
     AND m.ip_version::text = s.ip_version::text
   WHERE m.type = 'monitor'
+    AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
   GROUP BY m.id, m.id_token, m.tls_name, ss.status
 `
 
@@ -909,7 +910,7 @@ SELECT r.server_id FROM servers_monitor_review r
   INNER JOIN servers s ON s.id = r.server_id
 WHERE (r.next_review <= NOW() OR r.next_review IS NULL)
   AND (s.deletion_on IS NULL OR s.deletion_on > NOW())
-ORDER BY r.next_review
+ORDER BY r.next_review NULLS FIRST
 LIMIT 10
 `
 

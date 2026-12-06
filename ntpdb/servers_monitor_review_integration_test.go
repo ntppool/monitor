@@ -4,6 +4,7 @@
 package ntpdb_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -87,5 +88,59 @@ func TestGetServersMonitorReview_SkipsDeleted(t *testing.T) {
 		if has := slices.Contains(got, tt.id); has != tt.want {
 			t.Errorf("%s: server %d returned = %v, want %v (got %v)", tt.name, tt.id, has, tt.want, got)
 		}
+	}
+}
+
+// A server that was never reviewed (next_review NULL) comes before the
+// overdue ones, also when more than the query's limit of 10 are due.
+func TestGetServersMonitorReview_NeverReviewedFirst(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	factory := testutil.NewDataFactory(tdb)
+
+	// Ids outside 1000-9999 and distinct from the other ntpdb integration
+	// tests: 11 overdue servers and one never reviewed.
+	const (
+		firstOverdue = 90150
+		overdue      = 11
+		newServer    = 90170
+	)
+	ids := []int64{newServer}
+	for i := range int64(overdue) {
+		ids = append(ids, firstOverdue+i)
+	}
+
+	cleanup := func() {
+		for _, sql := range []string{
+			"DELETE FROM servers_monitor_review WHERE server_id = ANY($1)",
+			"DELETE FROM servers WHERE id = ANY($1)",
+		} {
+			if _, err := tdb.Exec(tdb.Context(), sql, ids); err != nil {
+				t.Logf("cleanup %q: %v", sql, err)
+			}
+		}
+	}
+	cleanup()
+	defer cleanup()
+
+	for i, id := range ids {
+		factory.CreateTestServer(t, id, fmt.Sprintf("192.0.2.%d", 100+i), "v4", nil)
+		var nextReview any = "1970-01-01T00:00:00Z"
+		if id == newServer {
+			nextReview = nil
+		}
+		if _, err := tdb.Exec(tdb.Context(),
+			"INSERT INTO servers_monitor_review (server_id, next_review) VALUES ($1, $2)", id, nextReview); err != nil {
+			t.Fatalf("insert review row: %v", err)
+		}
+	}
+
+	got, err := tdb.Queries().GetServersMonitorReview(tdb.Context())
+	if err != nil {
+		t.Fatalf("GetServersMonitorReview() error = %v", err)
+	}
+	if !slices.Contains(got, newServer) {
+		t.Errorf("never reviewed server %d not returned; got %v", newServer, got)
 	}
 }

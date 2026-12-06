@@ -11,7 +11,7 @@ import (
 )
 
 // GetMonitorServerStatusCounts counts server_scores rows per monitor and
-// status, and skips scorer monitors.
+// status, and skips scorer monitors and deleted servers.
 func TestGetMonitorServerStatusCounts(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	defer tdb.Close()
@@ -28,6 +28,8 @@ func TestGetMonitorServerStatusCounts(t *testing.T) {
 		monitorA  = 90104
 		monitorB  = 90105
 		scorerID  = 90106
+		deletedID = 90107 // a server deleted yesterday
+		futureID  = 90108 // a server with a deletion in the future
 	)
 
 	cleanup := func() {
@@ -36,7 +38,7 @@ func TestGetMonitorServerStatusCounts(t *testing.T) {
 			id  int64
 		}{
 			{"DELETE FROM server_scores WHERE monitor_id IN (SELECT id FROM monitors WHERE account_id = $1)", accountID},
-			{"DELETE FROM servers WHERE id BETWEEN $1 AND $1 + 2", serverA},
+			{"DELETE FROM servers WHERE id IN ($1::bigint, $1 + 1, $1 + 2, $1 + 6, $1 + 7)", serverA},
 			{"DELETE FROM monitors WHERE account_id = $1", accountID},
 			{"DELETE FROM accounts WHERE id = $1", accountID},
 		}
@@ -53,6 +55,16 @@ func TestGetMonitorServerStatusCounts(t *testing.T) {
 	factory.CreateTestServer(t, serverA, "192.0.2.30", "v4", nil)
 	factory.CreateTestServer(t, serverB, "192.0.2.31", "v4", nil)
 	factory.CreateTestServer(t, serverC, "192.0.2.32", "v4", nil)
+	factory.CreateTestServer(t, deletedID, "192.0.2.36", "v4", nil)
+	factory.CreateTestServer(t, futureID, "192.0.2.37", "v4", nil)
+	for _, s := range []struct {
+		id   int64
+		when string
+	}{{deletedID, "CURRENT_DATE - 1"}, {futureID, "CURRENT_DATE + 30"}} {
+		if _, err := tdb.Exec(tdb.Context(), "UPDATE servers SET deletion_on = "+s.when+" WHERE id = $1", s.id); err != nil {
+			t.Fatalf("set deletion_on: %v", err)
+		}
+	}
 	factory.CreateTestMonitor(t, monitorA, "statuscounts-a.test", accountID, "192.0.2.33", "active")
 	factory.CreateTestMonitor(t, monitorB, "statuscounts-b.test", accountID, "192.0.2.34", "active")
 	factory.CreateTestMonitorWithType(t, scorerID, "statuscounts-scorer.test", accountID, "192.0.2.35", "active", "score")
@@ -64,6 +76,8 @@ func TestGetMonitorServerStatusCounts(t *testing.T) {
 	factory.CreateTestServerScore(t, serverA, monitorA, "active", 20)
 	factory.CreateTestServerScore(t, serverB, monitorA, "active", 20)
 	factory.CreateTestServerScore(t, serverC, monitorA, "testing", 20)
+	factory.CreateTestServerScore(t, deletedID, monitorA, "active", 20)
+	factory.CreateTestServerScore(t, futureID, monitorA, "testing", 20)
 	factory.CreateTestServerScore(t, serverA, monitorB, "candidate", 20)
 	factory.CreateTestServerScore(t, serverA, scorerID, "active", 20)
 	factory.CreateTestServerScore(t, serverB, scorerID, "active", 20)
@@ -90,7 +104,7 @@ func TestGetMonitorServerStatusCounts(t *testing.T) {
 
 	want := map[string]int64{
 		"tok-a|statuscounts-a.test|active":  2,
-		"tok-a|statuscounts-a.test|testing": 1,
+		"tok-a|statuscounts-a.test|testing": 2,
 		"|statuscounts-b.test|candidate":    1,
 	}
 
