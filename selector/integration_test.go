@@ -1433,3 +1433,39 @@ func TestReviewLeavingRowHoldsNoPlace(t *testing.T) {
 		testingID: ntpdb.ServerScoresStatusTesting,
 	})
 }
+
+// A candidate of a monitor in the server's account is paused in one step.
+// It used to be moved to reserve first ("reserve: blocked") and then
+// paused, which logged a trial end and used a reserve move.
+func TestReviewPausesSameAccountCandidate(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	s := newReviewScenario(t, tdb, 94300)
+	defer s.cleanup()
+
+	const sameAccountID = 94320
+	rtt := int32(10000)
+	s.factory.CreateTestMonitor(t, sameAccountID, "same-account.test", s.serverID, "192.0.2.10", "active")
+	s.factory.CreateTestServerScore(t, s.serverID, sameAccountID, "candidate", 20)
+	for i := range 12 {
+		s.factory.CreateTestLogScore(t, s.serverID, sameAccountID, 20, 1, &rtt, s.now.Add(-time.Duration(i)*time.Hour))
+	}
+	s.clearStatusLog()
+
+	reviewServer(t, tdb, s.serverID)
+
+	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
+		sameAccountID: ntpdb.ServerScoresStatusPaused,
+	})
+	var toReserve int
+	if err := tdb.QueryRow(tdb.Context(), `
+		SELECT count(*) FROM server_scores_status_log
+		 WHERE server_id = $1 AND monitor_id = $2 AND new_status = 'reserve'`,
+		s.serverID, sameAccountID).Scan(&toReserve); err != nil {
+		t.Fatalf("count moves to reserve: %v", err)
+	}
+	if toReserve != 0 {
+		t.Errorf("moves to reserve = %d, want 0", toReserve)
+	}
+}

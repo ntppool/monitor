@@ -764,3 +764,48 @@ func TestTrialInputForLive(t *testing.T) {
 		t.Errorf("target = %d, want 36", in.target)
 	}
 }
+
+// A candidate or reserve row of a monitor in the server's account breaks a
+// constraint that can't change: the pause logic pauses a candidate, and the
+// trial rule moves it nowhere. The review loads a limit for every account
+// on the server, the server's own included, and the same-account check
+// still has to win over the limit.
+func TestSameAccountRowIsLeftToPause(t *testing.T) {
+	const (
+		serverAccount = 5
+		cand          = ntpdb.ServerScoresStatusCandidate
+		res           = ntpdb.ServerScoresStatusReserve
+	)
+	server := &serverInfo{ID: 1, AccountID: ptr(serverAccount), IP: "203.0.113.1", IPVersion: "v4"}
+
+	tests := []struct {
+		name   string
+		status ntpdb.ServerScoresStatus
+	}{
+		{"candidate on trial", cand},
+		{"reserve row", res},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sl := &Selector{log: slog.Default()}
+			row := trialRow(10, tt.status, onTrial(), withIP("192.0.2.10"), withAccount(serverAccount)).monitor
+			limits := map[int64]*accountLimit{serverAccount: {AccountID: serverAccount, MaxPerServer: 2}}
+
+			evaluated := sl.evaluateMonitors([]monitorCandidate{row}, server, limits, nil)
+
+			em := evaluated[0]
+			if em.currentViolation.Type != violationAccount {
+				t.Errorf("current violation = %q, want %q", em.currentViolation.Type, violationAccount)
+			}
+			if em.testingViolation.Type != violationAccount {
+				t.Errorf("testing violation = %q, want %q", em.testingViolation.Type, violationAccount)
+			}
+
+			in := sl.trialInputFor(server.ID, evaluated, nil, false, nil, limits, nil)
+			in.now = trialNow
+			if changes := sl.applyTrialRule(context.Background(), in); len(changes) != 0 {
+				t.Errorf("trial rule changes = %+v, want none", changes)
+			}
+		})
+	}
+}

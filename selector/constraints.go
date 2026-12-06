@@ -279,17 +279,18 @@ func (sl *Selector) checkConstraints(
 	targetState ntpdb.ServerScoresStatus,
 	others []monitorCandidate,
 ) *constraintViolation {
-	// Check network constraint
-	if err := sl.checkNetworkConstraint(monitor.IP, server.IP); err != nil {
-		violation := newViolation(monitor, violationNetworkSameSubnet, err.Error())
-
+	// Same subnet and same account as the server come first: the review
+	// loads a limit for every account on the server, the server's own too,
+	// and the limit check below would report a same-account row as a limit
+	// violation.
+	if violation := sl.checkNonAccountConstraints(monitor, server); violation.Type != violationNone {
 		return violation
 	}
 
 	// Check account constraints
 	if err := sl.checkAccountConstraints(monitor, server, accountLimits, targetState); err != nil {
 		// Determine specific violation type
-		violationType := violationAccount // Same account
+		violationType := violationAccount // No limit loaded for the account
 		if monitor.AccountID != nil {
 			if _, exists := accountLimits[*monitor.AccountID]; exists {
 				// If we have limit info and still failed, it's a limit violation

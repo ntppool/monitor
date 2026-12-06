@@ -8,6 +8,9 @@
 ### Server
 - When an agent calls `GetConfig`, `GetServers` or `SubmitResults` for an address that was deleted, `monitor-api` returns `not_found` with the message `monitor address deleted` and a `MonitorDeleted` error detail (TLS name, address, deletion time, and whether the monitor has an address left). A request for an address that never existed still gets `no such monitor`. `monitor-api` logs the deleted case at INFO, and no longer logs `not_found` from `SubmitResults` as an error.
 
+### Selector
+- Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.
+
 ### Agent
 - When one address is deleted on the server, the agent logs it once at WARN, for example `IPv6 address 2001:db8::1 was deleted from monitor ...; IPv6 monitoring stopped; run 'ntppool-agent setup' to register it again`, and stops `GetServers`, `GetConfig` and result submissions for that address. The other address carries on. When `ntppool-agent setup` makes the address active again, the agent picks it up without a restart.
 - When the whole monitor is deleted, the agent logs it at WARN, repeats the message once an hour, and stops all work: both addresses, MQTT, config reloads and token refreshes. It keeps running and starts again in the same process after a new `ntppool-agent setup`. The deletion is kept in `state.json`, so a restarted agent doesn't call the api until it is registered again.
