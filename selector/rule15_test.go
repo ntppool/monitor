@@ -415,3 +415,95 @@ func TestRule5_TestingCapacityLimit(t *testing.T) {
 		t.Errorf("Final testing count should be exactly 5, got %d", finalTestingCount)
 	}
 }
+
+// TestRule15_DemotesAfterRule2 checks that Rule 1.5 counts the rows Rule 2
+// already demoted once and walks past them. Nine active rows, the last
+// silent, target 7: Rule 2 demotes the silent row, and Rule 1.5 demotes the
+// worst healthy row, leaving 7 active. Before the fix the silent row's
+// demotion was counted against Rule 1.5 twice (in demotionsSoFar and as a
+// reserved slot), and its window of the last rows held only the silent row,
+// which it skips, so 8 stayed active.
+func TestRule15_DemotesAfterRule2(t *testing.T) {
+	ctx := context.Background()
+	s := &Selector{
+		log: slog.Default(),
+	}
+
+	tests := []struct {
+		name string
+		// blocked candidate rows with samples; 2 of them raise
+		// activeRemovals from 2 to 3 (calculateChangeLimits)
+		blocked        int
+		activeRemovals int
+	}{
+		{name: "activeRemovals 2", blocked: 0, activeRemovals: 2},
+		{name: "activeRemovals 3", blocked: 2, activeRemovals: 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var rows []evaluatedMonitor
+			for i := 0; i < 8; i++ {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           int64(i + 1),
+						ServerStatus: ntpdb.ServerScoresStatusActive,
+						GlobalStatus: ntpdb.MonitorsStatusActive,
+						Priority:     10 + i,
+						IsHealthy:    true,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: candidateIn,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+			// The silent row sorts last, as GetMonitorPriority orders it
+			rows = append(rows, evaluatedMonitor{
+				monitor: monitorCandidate{
+					ID:           9,
+					ServerStatus: ntpdb.ServerScoresStatusActive,
+					GlobalStatus: ntpdb.MonitorsStatusActive,
+				},
+				recommendedState: candidateOut,
+				currentViolation: &constraintViolation{Type: violationNone},
+			})
+			for i := 0; i < tt.blocked; i++ {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           int64(20 + i),
+						ServerStatus: ntpdb.ServerScoresStatusCandidate,
+						GlobalStatus: ntpdb.MonitorsStatusPaused,
+						IsHealthy:    true,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: candidateBlock,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+
+			if got := calculateChangeLimits(9, s.countBlocked(withSamples(rows))).activeRemovals; got != tt.activeRemovals {
+				t.Fatalf("activeRemovals = %d, want %d", got, tt.activeRemovals)
+			}
+
+			changes := s.applySelectionRules(ctx, rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{},
+				s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
+			for _, c := range changes {
+				t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+			}
+
+			if n := countChanges(changes, ntpdb.ServerScoresStatusActive, ntpdb.ServerScoresStatusTesting, "gradual removal (health or constraints)"); n != 1 {
+				t.Errorf("Rule 2 demotions = %d, want 1", n)
+			}
+			got := changedIDs(changes, ntpdb.ServerScoresStatusActive, ntpdb.ServerScoresStatusTesting)
+			want := []int64{9, 8}
+			if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+				t.Errorf("active -> testing = %v, want %v", got, want)
+			}
+			if n := countChanges(changes, ntpdb.ServerScoresStatusTesting, ntpdb.ServerScoresStatusActive, ""); n != 0 {
+				t.Errorf("testing -> active = %d, want 0", n)
+			}
+		})
+	}
+}

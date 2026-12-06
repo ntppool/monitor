@@ -316,21 +316,16 @@ func (sl *Selector) applyRule1_5ActiveExcessDemotion(
 		selCtx.limits.activeRemovals > demotionsSoFar {
 
 		excessActive := workingActiveCount - selCtx.targetNumber
-
-		// Reserve demotion budget for constraint violations
-		constraintDemotionsNeeded := 0
-		for _, em := range activeMonitors {
-			if em.recommendedState == candidateOut {
-				constraintDemotionsNeeded++
-			}
-		}
-		reservedDemotions := min(constraintDemotionsNeeded, selCtx.limits.activeRemovals-demotionsSoFar)
-		availableDemotions := max(0, selCtx.limits.activeRemovals-demotionsSoFar-reservedDemotions)
-		demotionsNeeded := min(excessActive, availableDemotions)
+		demotionsNeeded := min(excessActive, selCtx.limits.activeRemovals-demotionsSoFar)
 
 		if demotionsNeeded > 0 {
-			actualDemotions := 0
-			demote := func(em evaluatedMonitor) {
+			// Rows with a soft violation go first, then the rows without
+			// a violation, each worst first. activeMonitors leaves out the
+			// rows changed earlier in the review.
+			for _, em := range replaceOrder(activeMonitors) {
+				if len(changes) >= demotionsNeeded {
+					break
+				}
 				changes = append(changes, statusChange{
 					monitorID:  em.monitor.ID,
 					fromStatus: ntpdb.ServerScoresStatusActive,
@@ -339,35 +334,10 @@ func (sl *Selector) applyRule1_5ActiveExcessDemotion(
 				})
 				workingActiveCount--
 				workingTestingCount++
-				actualDemotions++
-			}
-
-			// Rows with a soft violation go first, worst first: they
-			// only stay until a swap replaces them
-			var soft, others []evaluatedMonitor
-			for _, em := range activeMonitors {
-				if em.recommendedState == candidateReplace {
-					soft = append(soft, em)
-				} else {
-					others = append(others, em)
-				}
-			}
-			for i := len(soft) - 1; i >= 0 && actualDemotions < demotionsNeeded; i-- {
-				demote(soft[i])
-			}
-
-			// Use existing sort order - take worst performers from end of list
-			startIndex := max(0, len(others)-(demotionsNeeded-actualDemotions))
-			for i := startIndex; i < len(others) && actualDemotions < demotionsNeeded; i++ {
-				em := others[i]
-				// Only demote healthy monitors (not ones already marked for demotion/blocking)
-				if em.recommendedState != candidateOut && em.recommendedState != candidateBlock {
-					demote(em)
-				}
 			}
 
 			sl.log.InfoContext(ctx, "demoted excess active monitors",
-				"count", actualDemotions,
+				"count", len(changes),
 				"newActiveCount", workingActiveCount,
 				"newTestingCount", workingTestingCount)
 		}
@@ -905,7 +875,7 @@ func (sl *Selector) applySelectionRules(
 
 	// unchanged leaves out the rows changed earlier in the review, so a
 	// rule doesn't promote, swap out or demote a row a rule before it
-	// already moved. Rules 1, 2 and 1.5 pick rows by recommended state and
+	// already moved. Rules 1 and 2 pick rows by recommended state and
 	// can't pick each other's rows, so they get the full lists.
 	unchanged := func(monitors []evaluatedMonitor) []evaluatedMonitor {
 		return withoutChanged(monitors, allChanges)
@@ -930,7 +900,7 @@ func (sl *Selector) applySelectionRules(
 	}
 
 	// Rule 1.5 (Active Excess Demotion): Demote excess healthy active monitors when over target
-	rule1_5Result := sl.applyRule1_5ActiveExcessDemotion(ctx, selCtx, activeMonitors, state.activeCount, state.testingCount, demotionsSoFar)
+	rule1_5Result := sl.applyRule1_5ActiveExcessDemotion(ctx, selCtx, unchanged(activeMonitors), state.activeCount, state.testingCount, demotionsSoFar)
 	record(rule1_5Result.changes)
 	state.activeCount = rule1_5Result.activeCount
 	state.testingCount = rule1_5Result.testingCount
