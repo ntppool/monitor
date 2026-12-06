@@ -323,13 +323,7 @@ func (sl *Selector) monitorOutperformsMonitor(ctx context.Context, better, worse
 	// Require significant improvement: -5% AND at least -5 priority points (negative because lower is better)
 	meetsThreshold := percentImprovement <= -5.0 && float64(priorityDiff) <= -5.0
 
-	// Special logging for monitors 106 and 160
-	logLevel := slog.LevelDebug
-	if better.monitor.ID == 106 || better.monitor.ID == 160 || worse.monitor.ID == 106 || worse.monitor.ID == 160 {
-		logLevel = slog.LevelInfo
-	}
-
-	sl.log.LogAttrs(ctx, logLevel, "evaluating monitor replacement",
+	sl.log.LogAttrs(ctx, slog.LevelDebug, "evaluating monitor replacement",
 		slog.Uint64("betterMonitorID", uint64(better.monitor.ID)),
 		slog.Int("better_priority", better.monitor.Priority),
 		slog.Uint64("worseMonitorID", uint64(worse.monitor.ID)),

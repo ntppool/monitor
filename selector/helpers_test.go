@@ -1,6 +1,9 @@
 package selector
 
 import (
+	"bytes"
+	"context"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -266,5 +269,23 @@ func TestPromotionReason(t *testing.T) {
 	want := getEmergencyReason(base, to, true)
 	if got := (selectionContext{emergencyOverride: true}).promotionReason(base, to, true); got != want {
 		t.Errorf("emergency reason = %q, want %q", got, want)
+	}
+}
+
+// monitorOutperformsMonitor logs each comparison at debug, whatever the
+// monitor ids. Monitors 106 and 160 used to log at info.
+func TestMonitorOutperformsMonitorLogLevel(t *testing.T) {
+	for _, id := range []int64{5, 106, 160} {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			var buf bytes.Buffer
+			sl := &Selector{log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+			better := evaluatedMonitor{monitor: monitorCandidate{ID: id, HasMetrics: true, IsHealthy: true, Priority: 10}}
+			worse := evaluatedMonitor{monitor: monitorCandidate{ID: 1000, HasMetrics: true, IsHealthy: true, Priority: 50}}
+			sl.monitorOutperformsMonitor(context.Background(), better, worse)
+			sl.monitorOutperformsMonitor(context.Background(), worse, better)
+			if buf.Len() != 0 {
+				t.Errorf("logged at info or above:\n%s", buf.String())
+			}
+		})
 	}
 }
