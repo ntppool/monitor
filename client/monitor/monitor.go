@@ -49,10 +49,12 @@ type response struct {
 func CheckHost(ctx context.Context, ip *netip.Addr, cfg *checkconfig.Config, traceAttributes ...attribute.KeyValue) (*apiv2.ServerStatus, *ntp.Response, error) {
 	log := logger.FromContext(ctx)
 
-	ipVersion := "ipv4"
-	if ip.Is6() {
-		ipVersion = "ipv6"
+	// An invalid IP has no family to count it under.
+	if !ip.IsValid() {
+		return nil, nil, fmt.Errorf("invalid IP")
 	}
+
+	ipVersion := metrics.IPVersion(ip.Is4())
 
 	// Increment servers checked counter
 	if metrics.ServersChecked != nil {
@@ -100,9 +102,6 @@ func CheckHost(ctx context.Context, ip *netip.Addr, cfg *checkconfig.Config, tra
 	}
 	if ip.IsMulticast() {
 		err = fmt.Errorf("multicast address")
-	}
-	if !ip.IsValid() {
-		err = fmt.Errorf("invalid IP")
 	}
 	if err != nil {
 		span.RecordError(err)
