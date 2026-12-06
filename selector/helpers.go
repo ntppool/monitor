@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 
 	"go.ntppool.org/monitor/ntpdb"
 )
@@ -19,10 +20,7 @@ import (
 type plannedRows struct {
 	rows []monitorCandidate
 	// noPlace holds the rows with a soft violation (candidateReplace) that
-	// no promotion has moved in this review. A promotion's diversity check
-	// leaves them out, as the review's own check leaves out rows with a
-	// violation: they stay until a swap replaces them, and the row that
-	// keeps their network's place can still be promoted.
+	// no promotion has moved in this review. See others.
 	noPlace map[int64]bool
 }
 
@@ -66,16 +64,34 @@ func (p plannedRows) promote(id int64, status ntpdb.ServerScoresStatus) {
 	delete(p.noPlace, id)
 }
 
-// others returns the rows a promotion's diversity check counts.
+// others returns the rows a promotion's diversity check counts. A row with
+// a soft violation is left out while an active or testing row without one
+// keeps its network's place, as the review's own check leaves out rows
+// with a violation: it stays until a swap replaces it, and the row that
+// keeps the place can still be promoted. Once no such row is left in the
+// network, in the planned statuses, the soft row counts again, so nothing
+// is promoted into its network beside it.
 func (p plannedRows) others() []monitorCandidate {
 	if len(p.noPlace) == 0 {
 		return p.rows
 	}
+	held := make(map[netip.Prefix]bool)
+	for _, m := range p.rows {
+		if !inService(m.ServerStatus) || p.noPlace[m.ID] {
+			continue
+		}
+		if prefix, ok := networkKey(m.IP); ok {
+			held[prefix] = true
+		}
+	}
 	out := make([]monitorCandidate, 0, len(p.rows))
 	for _, m := range p.rows {
-		if !p.noPlace[m.ID] {
-			out = append(out, m)
+		if p.noPlace[m.ID] {
+			if prefix, ok := networkKey(m.IP); ok && held[prefix] {
+				continue
+			}
 		}
+		out = append(out, m)
 	}
 	return out
 }

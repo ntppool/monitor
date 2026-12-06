@@ -241,7 +241,13 @@ func (sl *Selector) attemptPerformanceReplacement(
 
 		// Try each replacer (best first) until one passes constraints. A
 		// target without a violation needs one that outperforms it; a soft
-		// violator one that is healthy.
+		// violator one that is healthy. For a soft violator every replacer
+		// may be tried, on every review until one passes, so its per-pair
+		// lines log at debug.
+		pairLevel := slog.LevelInfo
+		if soft {
+			pairLevel = slog.LevelDebug
+		}
 		for idx, replacerMonitor := range eligibleReplacerMonitors {
 			if soft {
 				if !replacerMonitor.monitor.HasMetrics || !replacerMonitor.monitor.IsHealthy {
@@ -254,8 +260,8 @@ func (sl *Selector) attemptPerformanceReplacement(
 			}
 
 			if replacerMonitor.monitor.Count < step.minCount {
-				sl.log.InfoContext(
-					ctx, "replacer skipped: insufficient data points",
+				sl.log.LogAttrs(
+					ctx, pairLevel, "replacer skipped: insufficient data points",
 					slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
 					slog.Int64("count", replacerMonitor.monitor.Count),
 					slog.Int64("minRequired", step.minCount),
@@ -263,8 +269,8 @@ func (sl *Selector) attemptPerformanceReplacement(
 				continue
 			}
 
-			sl.log.InfoContext(
-				ctx, "considering performance-based swap",
+			sl.log.LogAttrs(
+				ctx, pairLevel, "considering performance-based swap",
 				slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
 				slog.Int("replacer_priority", replacerMonitor.monitor.Priority),
 				slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
@@ -378,7 +384,7 @@ func (sl *Selector) attemptPerformanceReplacement(
 				// window passes, and the loop tries every pair, so it
 				// logs at debug
 				msg := "performance-based swap blocked by constraints"
-				level := slog.LevelInfo
+				level := pairLevel
 				if promotionResult.budgetRefused {
 					msg = "performance-based swap refused by promotion budget"
 					level = slog.LevelDebug

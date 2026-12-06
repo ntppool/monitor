@@ -25,12 +25,12 @@ func (i candidateState) String() string {
 // Re-run the stringer command to generate them again.
 func _candidateStateNoOp() {
 	var x [1]struct{}
-	_ = x[candidateUnknown-0]
-	_ = x[candidateIn-1]
-	_ = x[candidateOut-2]
-	_ = x[candidateBlock-3]
-	_ = x[candidatePending-4]
-	_ = x[candidateReplace-5]
+	_ = x[candidateUnknown-(0)]
+	_ = x[candidateIn-(1)]
+	_ = x[candidateOut-(2)]
+	_ = x[candidateBlock-(3)]
+	_ = x[candidatePending-(4)]
+	_ = x[candidateReplace-(5)]
 }
 
 var _candidateStateValues = []candidateState{candidateUnknown, candidateIn, candidateOut, candidateBlock, candidatePending, candidateReplace}

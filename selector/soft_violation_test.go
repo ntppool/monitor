@@ -23,8 +23,10 @@ type softRow struct {
 	limit     bool   // the row breaks its account limit
 }
 
-// softServer is the server of the soft violation scenarios.
-var softServer = &serverInfo{ID: 1982, AccountID: ptr(9999), IP: "203.0.113.1", IPVersion: "v4"}
+// softServer returns the server of the soft violation scenarios.
+func softServer() *serverInfo {
+	return &serverInfo{ID: 1982, AccountID: ptr(9999), IP: "203.0.113.1", IPVersion: "v4"}
+}
 
 // softIP returns an address in the /20 numbered n%32 of 198.18.0.0/15.
 func softIP(n int64) string {
@@ -32,9 +34,9 @@ func softIP(n int64) string {
 	return fmt.Sprintf("198.%d.%d.10", 18+n/16, (n%16)*16)
 }
 
-// evaluateSoftRows evaluates rows against softServer as a review does, and
+// evaluateSoftRows evaluates rows against server as a review does, and
 // returns them with their account limits.
-func evaluateSoftRows(sl *Selector, rows []softRow) ([]evaluatedMonitor, map[int64]*accountLimit) {
+func evaluateSoftRows(sl *Selector, server *serverInfo, rows []softRow) ([]evaluatedMonitor, map[int64]*accountLimit) {
 	monitors := make([]monitorCandidate, len(rows))
 	wrapped := make([]evaluatedMonitor, len(rows))
 	limitViolations := map[int64]*constraintViolation{}
@@ -66,7 +68,7 @@ func evaluateSoftRows(sl *Selector, rows []softRow) ([]evaluatedMonitor, map[int
 		wrapped[i] = evaluatedMonitor{monitor: m}
 	}
 	limits := accountLimitsFor(wrapped)
-	return sl.evaluateMonitors(monitors, softServer, limits, limitViolations), limits
+	return sl.evaluateMonitors(monitors, server, limits, limitViolations), limits
 }
 
 // softRows returns healthy rows from..to-1 with the status and count.
@@ -206,6 +208,32 @@ func TestSelectionRulesSoftViolations(t *testing.T) {
 			want: map[int64]ntpdb.ServerScoresStatus{10: active},
 		},
 		{
+			// Rule 2 demotes 10, which keeps the /20's place over 11, so
+			// 11 holds the place again: 60 doesn't fill a slot beside
+			// it, it replaces it
+			name: "soft row counts again once the row keeping its place leaves",
+			rows: concatRows(softRows(1, 8, active, forActive),
+				[]softRow{
+					{id: 10, status: testing_, count: forTesting, unhealthy: true, ip: "192.0.2.10"},
+					{id: 11, status: testing_, count: forTesting, ip: "192.0.2.11"},
+				},
+				softRows(12, 15, testing_, forTesting),
+				[]softRow{{id: 60, status: candidate, count: forTesting, ip: "192.0.2.12"}}),
+			want:    map[int64]ntpdb.ServerScoresStatus{10: candidate, 11: candidate, 60: testing_},
+			reasons: map[int64]string{11: "replaced: network_diversity"},
+		},
+		{
+			// Rule 1.5 demotes 3, the limit violator, to testing; 60 in
+			// its /20 can't fill the free testing slot beside it
+			name: "no promotion into the network of a demoted soft row",
+			rows: concatRows(softRows(1, 3, active, forActive),
+				[]softRow{{id: 3, status: active, count: forActive, limit: true, ip: "192.0.2.10"}},
+				softRows(4, 9, active, forActive),
+				softRows(10, 13, testing_, forTesting),
+				[]softRow{{id: 60, status: candidate, count: forTesting, ip: "192.0.2.11"}}),
+			want: map[int64]ntpdb.ServerScoresStatus{3: testing_},
+		},
+		{
 			name:    "unhealthy row with a soft violation is removed by rule 2",
 			rows:    concatRows(softRows(1, 7, active, forActive), []softRow{unhealthy(diversity7)}),
 			want:    map[int64]ntpdb.ServerScoresStatus{7: testing_},
@@ -255,10 +283,11 @@ func TestSelectionRulesSoftViolations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sl := &Selector{log: slog.Default()}
-			rows, limits := evaluateSoftRows(sl, tt.rows)
+			server := softServer()
+			rows, limits := evaluateSoftRows(sl, server, tt.rows)
 
 			changes := sl.applySelectionRules(
-				context.Background(), rows, softServer, limits,
+				context.Background(), rows, server, limits,
 				sl.promotionBudgetFor(tt.counts, rows),
 			)
 
@@ -278,35 +307,6 @@ func TestSelectionRulesSoftViolations(t *testing.T) {
 				if reasons[id] != want {
 					t.Errorf("monitor %d reason %q, want %q", id, reasons[id], want)
 				}
-			}
-		})
-	}
-}
-
-// A candidate's testingViolation is what a promotion to testing runs into:
-// a row with a soft violation holds no place in its network.
-func TestTestingViolationSoftRowsHoldNoPlace(t *testing.T) {
-	const (
-		testing_  = ntpdb.ServerScoresStatusTesting
-		candidate = ntpdb.ServerScoresStatusCandidate
-	)
-	tests := []struct {
-		name  string
-		limit bool // 14 breaks its account limit
-		want  constraintViolationType
-	}{
-		{name: "testing row without a violation", want: violationNetworkDiversity},
-		{name: "testing row with an account limit violation", limit: true, want: violationNone},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			sl := &Selector{log: slog.Default()}
-			rows, _ := evaluateSoftRows(sl, []softRow{
-				{id: 14, status: testing_, count: 20, limit: tt.limit, ip: "198.19.0.10"},
-				{id: 60, status: candidate, count: 20, ip: "198.19.0.11"},
-			})
-			if got := rows[1].testingViolation.Type; got != tt.want {
-				t.Errorf("candidate testingViolation %q, want %q", got, tt.want)
 			}
 		})
 	}

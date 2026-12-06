@@ -639,6 +639,9 @@ func (sl *Selector) checkConstraintResolution(
 // leavesAnyway reports whether an active or testing row is on its way out
 // whatever network diversity says: its monitor isn't globally active or
 // testing, it breaks another constraint (violation), or it has no samples.
+// A row over its account limit counts as leaving although it stays until a
+// swap replaces it (candidateReplace): the limit already moves it out, so
+// it doesn't also flag the row that shares its network.
 func leavesAnyway(monitor monitorCandidate, violation *constraintViolation) bool {
 	if !inService(monitor.ServerStatus) {
 		return false

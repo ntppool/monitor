@@ -11,7 +11,8 @@ type promotionKind uint8
 const (
 	// promotionFill promotes into a free slot.
 	promotionFill promotionKind = iota
-	// promotionHealth replaces a monitor that is not healthy.
+	// promotionHealth replaces a monitor that is not healthy, or one with a
+	// soft constraint violation (candidateReplace).
 	promotionHealth
 	// promotionPerformance replaces a healthy monitor with a better one.
 	promotionPerformance

@@ -96,11 +96,13 @@ A `candidateReplace` row leaves in one of two ways:
 2. Excess trimming. Rule 1.5 (active over target) and Rule 2.5 (testing
    over the dynamic target) demote `candidateReplace` rows first.
 
-A promotion's constraint check leaves `candidateReplace` rows out of the
-diversity check, as the review's own check leaves out rows with a
-violation, so the row that keeps their network's place can still be
-promoted. The `testingViolation` the trial rule uses does the same. A
-swap's replacer is checked with its target already moved out.
+A promotion's diversity check leaves out a `candidateReplace` row while
+another active or testing row keeps its network's place, as the review's
+own check leaves out rows with a violation, so the row that keeps the
+place can still be promoted. Once no such row is left in the network (it
+was demoted earlier in the review), the soft row counts again and nothing
+is promoted beside it. A swap's replacer is checked with its target
+already moved out.
 
 An unhealthy row, a row without samples and a row of a globally pending
 monitor are removed by Rule 2 whatever their violation. A soft violation
