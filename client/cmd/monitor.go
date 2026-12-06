@@ -84,11 +84,7 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	// registration either; it ends like --once.
 	once := cmd.Once || cmd.SanityOnly
 	err := runSessions(ctx, log, cli.Config, once, func(ctx context.Context) error {
-		err := cmd.runSession(ctx, log, cli, tr)
-		if once && errors.Is(err, config.ErrMonitorDeleted) {
-			logMonitorDeleted(ctx, log, cli.Config)
-		}
-		return err
+		return cmd.runSession(ctx, log, cli, tr)
 	})
 
 	// Run ends here; stop the config manager too.
@@ -192,8 +188,8 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 
 	// The monitor was deleted: end the session, which stops MQTT and both
 	// families. Otherwise the session ends when they do.
-	err = runUntilDeleted(ctx, cli.Config, func(ctx context.Context) error {
-		g, ctx := errgroup.WithContext(ctx)
+	err = runUntil(ctx, cli.Config, cli.Config.MonitorDeleted, config.ErrMonitorDeleted, func(ctx context.Context) error {
+		var works []func(ctx context.Context) error
 
 		mqconfigger := checkconfig.NewConfigger(nil)
 
@@ -214,10 +210,10 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 			}
 			ipVersion := metrics.IPVersion(is4)
 
-			g.Go(func() error {
+			works = append(works, func(ctx context.Context) error {
 				// Create a new logger instance for this goroutine to avoid shared state
 				ipLog := log.With("ip_version", ipVersion)
-				ctx := logger.NewContext(ctx, ipLog)
+				ctx = logger.NewContext(ctx, ipLog)
 
 				if ipc.IP == nil {
 					ipLog.ErrorContext(ctx, "not configured")
@@ -232,7 +228,7 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 			})
 		}
 
-		g.Go(func() error {
+		works = append(works, func(ctx context.Context) error {
 			if cmd.SanityOnly || cmd.Once {
 				log.DebugContext(ctx, "skipping mqtt client for once/sanity-only")
 				return nil
@@ -249,9 +245,10 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 			return runMQTTClient(ctx, cli, mqconfigger, takeoverState)
 		})
 
-		return g.Wait()
+		return runFamilies(ctx, works...)
 	})
-	if err != nil && !errors.Is(err, config.ErrMonitorDeleted) {
+	// runFamily logged the advice for a deleted address
+	if err != nil && !errors.Is(err, config.ErrMonitorDeleted) && !errors.Is(err, config.ErrAddressDeleted) {
 		log.ErrorContext(ctx, "monitor error", "err", err)
 	}
 	return err
@@ -318,13 +315,6 @@ func runMQTTClient(ctx context.Context, cli *ClientCmd, mqconfigger checkconfig.
 func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 bool, api apiv2connect.MonitorServiceClient, mqconfigger checkconfig.ConfigUpdater, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState) error {
 	log := logger.FromContext(ctx).With("monitor_ip", ipc.IP.String())
 
-	// famCtx ends with ctx, or with the cause config.ErrAddressDeleted when
-	// this family's address is deleted. Everything below runs on it.
-	famCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(context.Canceled)
-	ctx = famCtx
-	go watchAddressDeleted(famCtx, appConfig, is4, cancel)
-
 	log.InfoContext(ctx, "starting monitor")
 
 	monconf := checkconfig.NewConfigger(nil)
@@ -343,23 +333,12 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 			wait := fetchInterval
 			configChangeWaiter := appConfig.WaitForConfigChange(ctx)
 
-			// nothing to fetch while the monitor or this address is
-			// deleted; the next config change ends the wait
-			_, monitorDeleted := appConfig.MonitorDeleted()
-			skip := monitorDeleted || appConfig.AddressDeleted(is4)
-
-			var cfgresp *apiv2.GetConfigResponse
-			var err error
-			if !skip {
-				if firstRun {
-					log.InfoContext(ctx, "getting client configuration with BaseChecks for LocalOK", "errors", errors)
-				}
-				cfgresp, err = fetchConfig(ctx, ipc, api)
+			if firstRun {
+				log.InfoContext(ctx, "getting client configuration with BaseChecks for LocalOK", "errors", errors)
 			}
 
-			switch {
-			case skip:
-			case err != nil:
+			cfgresp, err := fetchConfig(ctx, ipc, api)
+			if err != nil {
 				if !handleDeletedSignal(ctx, log, is4, err, appConfig) {
 					log.WarnContext(ctx, "fetching config", "err", err, "monitor_ip", ipc.IP.String())
 				}
@@ -372,7 +351,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 				} else {
 					wait = errorFetchInterval
 				}
-			default:
+			} else {
 				log.DebugContext(ctx, "client config", "cfg", cfgresp)
 				mqconfigger.SetConfigFromApi(cfgresp)
 				monconf.SetConfigFromApi(cfgresp)
@@ -424,9 +403,6 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 
 	initialConfig.Wait()
 
-	if addressDeleted(famCtx) {
-		return config.ErrAddressDeleted
-	}
 	if checkDone(ctx) {
 		// config loading was cancelled, so we don't have a config with BaseChecks
 		// yet which LocalOK and the monitoring loops need
@@ -483,11 +459,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 		loop.reportLocalCheckPause = func(paused bool) { metrics.SetLocalCheckPaused(ipVersion, paused) }
 	}
 
-	err := loop.run(ctx)
-	if addressDeleted(famCtx) {
-		return config.ErrAddressDeleted
-	}
-	return err
+	return loop.run(ctx)
 }
 
 // pollGates waits while the protocol is inactive or another client holds
@@ -744,11 +716,7 @@ func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, is4 bool, 
 	onWait()
 	if !ipc.IsDeleted() {
 		// a deleted family was reported by the caller
-		status := string(ipc.Status)
-		if status == "" {
-			status = "none"
-		}
-		log.InfoContext(ctx, familyName(is4)+" status is "+status+", waiting for activation")
+		log.InfoContext(ctx, familyName(is4)+" status is "+statusName(ipc)+", waiting for activation")
 	}
 
 	if !st.WaitFor(ctx, func() bool { return familyConfig(st, is4).IsLive() }) {
@@ -767,10 +735,4 @@ func checkDone(ctx context.Context) bool {
 	default:
 		return false
 	}
-}
-
-// addressDeleted reports whether a family context ended because its
-// address was deleted.
-func addressDeleted(famCtx context.Context) bool {
-	return errors.Is(context.Cause(famCtx), config.ErrAddressDeleted)
 }

@@ -78,20 +78,13 @@ func (ac *appConfig) clearStaleMarkerLocked() bool {
 	return true
 }
 
-// MonitorDeleted returns the marker, and true only when it was set under the
-// current API key.
-func (ac *appConfig) MonitorDeleted() (MonitorDeletedMarker, bool) {
+// MonitorDeleted reports whether a marker set under the current API key
+// applies.
+func (ac *appConfig) MonitorDeleted() bool {
 	ac.lock.RLock()
 	defer ac.lock.RUnlock()
-	return ac.monitorDeletedLocked()
-}
-
-// AddressDeleted reports whether the IPv4 (is4) or IPv6 address is deleted.
-func (ac *appConfig) AddressDeleted(is4 bool) bool {
-	if is4 {
-		return ac.IPv4().IsDeleted()
-	}
-	return ac.IPv6().IsDeleted()
+	_, ok := ac.monitorDeletedLocked()
+	return ok
 }
 
 // statusByFamily returns the status of each family that has a valid IP, keyed

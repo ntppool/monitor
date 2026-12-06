@@ -77,8 +77,7 @@ type AppConfig interface {
 
 	// Deletion state. MonitorDeleted is true only for a marker set under
 	// the current API key.
-	MonitorDeleted() (MonitorDeletedMarker, bool)
-	AddressDeleted(is4 bool) bool
+	MonitorDeleted() bool
 	MarkMonitorDeleted(ctx context.Context, tlsName string) error
 
 	// WaitFor returns true once cond holds and false when ctx ends.
@@ -104,6 +103,10 @@ type appConfig struct {
 	e    depenv.DeploymentEnvironment
 	dir  string // stateDir
 	lock sync.RWMutex
+
+	// loadMu serializes load, the API config loads and SetAPIKey: they
+	// drop, fetch and save the certificate files.
+	loadMu sync.Mutex
 
 	API struct {
 		APIKey string
@@ -195,10 +198,7 @@ func (ac *appConfig) WaitUntilLive(ctx context.Context) error {
 	ctx, span := tracing.Start(ctx, "monitor.WaitUntilLive")
 	defer span.End()
 
-	if _, deleted := ac.MonitorDeleted(); deleted {
-		return ErrMonitorDeleted
-	}
-
+	// WaitUntilConfigured returns ErrMonitorDeleted before any api call
 	err := ac.WaitUntilConfigured(ctx)
 	if err != nil {
 		return err
@@ -260,7 +260,7 @@ func (ac *appConfig) WaitUntilLive(ctx context.Context) error {
 			}
 		}
 
-		if _, deleted := ac.MonitorDeleted(); deleted {
+		if ac.MonitorDeleted() {
 			return ErrMonitorDeleted
 		}
 
@@ -408,7 +408,7 @@ func (ac *appConfig) WaitUntilConfigured(ctx context.Context) error {
 	}
 
 	// A deleted monitor gets no JWT token
-	if _, deleted := ac.MonitorDeleted(); deleted {
+	if ac.MonitorDeleted() {
 		return ErrMonitorDeleted
 	}
 
@@ -421,7 +421,7 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 	defer span.End()
 	log := logger.FromContext(ctx)
 
-	if _, deleted := ac.MonitorDeleted(); deleted {
+	if ac.MonitorDeleted() {
 		return ErrMonitorDeleted
 	}
 
@@ -440,7 +440,7 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 	log.InfoContext(ctx, "waiting for certificates to be loaded")
 
 	for {
-		if _, deleted := ac.MonitorDeleted(); deleted {
+		if ac.MonitorDeleted() {
 			return ErrMonitorDeleted
 		}
 
@@ -494,10 +494,14 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 }
 
 func (ac *appConfig) LoadAPIAppConfig(ctx context.Context) (bool, error) {
+	ac.loadMu.Lock()
+	defer ac.loadMu.Unlock()
 	return ac.loadAPIAppConfig(ctx, false)
 }
 
 func (ac *appConfig) LoadAPIAppConfigWithCertificateRequest(ctx context.Context) (bool, error) {
+	ac.loadMu.Lock()
+	defer ac.loadMu.Unlock()
 	return ac.loadAPIAppConfig(ctx, true)
 }
 
@@ -644,10 +648,6 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	ac.Data.IPv6 = newIPv6
 	ac.Data.Name = newName
 	ac.Data.TLSName = newTLSName
-	markerSet := false
-	if allDeleted {
-		markerSet = ac.setMonitorDeletedLocked(newTLSName)
-	}
 
 	// Marshal while holding lock to ensure consistency
 	js, err := json.Marshal(ac.Data)
@@ -677,15 +677,6 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	}
 	ac.lock.Unlock()
 
-	var saveErr error
-	if markerSet {
-		log.InfoContext(ctx, "all addresses deleted, monitor marked deleted", "tls_name", newTLSName)
-		// Save before notifying: a watcher that reloads from disk must see the marker
-		if err := ac.save(); err != nil {
-			saveErr = fmt.Errorf("saving state after marking monitor deleted: %w", err)
-		}
-	}
-
 	// Log and notify outside the lock
 	if dataChanged {
 		fields := []any{
@@ -705,12 +696,21 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 			)
 		}
 		log.InfoContext(ctx, "config changed", fields...)
-		ac.notifyConfigChange()
-	} else if certSaved {
+	}
+
+	// MarkMonitorDeleted saves state.json before it notifies, so a watcher
+	// that reloads from disk sees the marker; its notification covers the
+	// data and certificate changes too.
+	if allDeleted && !ac.MonitorDeleted() {
+		log.InfoContext(ctx, "all addresses deleted, monitor marked deleted", "tls_name", newTLSName)
+		if err := ac.MarkMonitorDeleted(ctx, newTLSName); err != nil {
+			return dataChanged, fmt.Errorf("saving state after marking monitor deleted: %w", err)
+		}
+	} else if dataChanged || certSaved {
 		ac.notifyConfigChange()
 	}
 
-	return dataChanged, saveErr
+	return dataChanged, nil
 }
 
 func (ac *appConfig) Env() depenv.DeploymentEnvironment {
@@ -730,6 +730,9 @@ func (ac *appConfig) ServerName() string {
 }
 
 func (ac *appConfig) SetAPIKey(apiKey string) error {
+	ac.loadMu.Lock()
+	defer ac.loadMu.Unlock()
+
 	// Check if API key is actually changing
 	ac.lock.Lock()
 	prevAPIKey := ac.API.APIKey

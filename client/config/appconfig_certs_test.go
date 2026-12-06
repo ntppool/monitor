@@ -798,3 +798,50 @@ func TestNewAPIKeyGetsNewCertificate(t *testing.T) {
 		t.Errorf("IPv4 not live after the reload")
 	}
 }
+
+// Loads that overlap a new API key must not drop the certificate another
+// one just fetched.
+func TestConcurrentReloadsKeepCertificate(t *testing.T) {
+	for range 20 {
+		env, cleanup := setupTestConfig(t)
+
+		const tlsName = "new.devel.mon.ntppool.dev"
+		newCert, newKey := generateTestCertificateForName(t, tlsName,
+			time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour))
+		cfgResp := MonitorStatusConfig{
+			Name:    "new",
+			TLSName: tlsName,
+			IPv4:    MonitorStatus{Status: "active", IP: "192.0.2.10"},
+		}
+		cfgResp.TLS.Cert = string(newCert)
+		cfgResp.TLS.Key = string(newKey)
+		env.api.SetConfigResponse(cfgResp)
+
+		if err := env.cfg.SetAPIKey("key-a"); err != nil {
+			t.Fatalf("SetAPIKey: %v", err)
+		}
+		// setup in another process stores a new key
+		if err := newSecondConfig(t, env).SetAPIKey("key-b"); err != nil {
+			t.Fatalf("SetAPIKey: %v", err)
+		}
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if err := env.cfg.Reload(env.ctx); err != nil {
+					t.Errorf("Reload: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+
+		if !env.cfg.HaveCertificate() {
+			t.Fatalf("no certificate after concurrent reloads")
+		}
+		certPath := filepath.Join(env.tmpDir, env.cfg.Env().String(), "cert.pem")
+		if _, err := os.Stat(certPath); err != nil {
+			t.Fatalf("certificate file: %v", err)
+		}
+		cleanup()
+	}
+}

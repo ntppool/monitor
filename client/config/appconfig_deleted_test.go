@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"go.ntppool.org/common/config/depenv"
-	"go.ntppool.org/common/logger"
 	"go.ntppool.org/monitor/ntpdb"
 )
 
@@ -33,6 +32,14 @@ func newSecondConfig(t *testing.T, env *testEnv) AppConfig {
 		t.Fatalf("NewAppConfig: %v", err)
 	}
 	return cfg
+}
+
+// deletedMarker returns the marker that applies under cfg's current API key.
+func deletedMarker(cfg AppConfig) (MonitorDeletedMarker, bool) {
+	ac := cfg.(*appConfig)
+	ac.lock.RLock()
+	defer ac.lock.RUnlock()
+	return ac.monitorDeletedLocked()
 }
 
 // editStateFile changes state.json on disk, as another process would.
@@ -59,11 +66,8 @@ func TestHTTPConfigDeletedFamily(t *testing.T) {
 		t.Fatalf("Reload: %v", err)
 	}
 
-	if !env.cfg.AddressDeleted(false) {
-		t.Errorf("AddressDeleted(IPv6) = false, want true")
-	}
-	if env.cfg.AddressDeleted(true) {
-		t.Errorf("AddressDeleted(IPv4) = true, want false")
+	if env.cfg.IPv4().IsDeleted() {
+		t.Errorf("IPv4().IsDeleted() = true, want false")
 	}
 	ip := env.cfg.IPv6().IP
 	if ip == nil || ip.String() != "2001:db8::10" {
@@ -75,7 +79,7 @@ func TestHTTPConfigDeletedFamily(t *testing.T) {
 	if env.cfg.IPv6().IsLive() {
 		t.Errorf("IPv6().IsLive() = true for a deleted address")
 	}
-	if _, ok := env.cfg.MonitorDeleted(); ok {
+	if env.cfg.MonitorDeleted() {
 		t.Errorf("MonitorDeleted() = true with one family active")
 	}
 }
@@ -92,7 +96,7 @@ func TestHTTPConfigBothDeleted(t *testing.T) {
 		t.Fatalf("Reload: %v", err)
 	}
 
-	m, ok := env.cfg.MonitorDeleted()
+	m, ok := deletedMarker(env.cfg)
 	if !ok {
 		t.Fatalf("MonitorDeleted() = false, want true")
 	}
@@ -128,7 +132,7 @@ func TestMonitorDeletedMarkerPersists(t *testing.T) {
 	calls := env.api.configCalls.Load()
 	second := newSecondConfig(t, env)
 
-	m, ok := second.MonitorDeleted()
+	m, ok := deletedMarker(second)
 	if !ok {
 		t.Fatalf("MonitorDeleted() = false after reload from state.json")
 	}
@@ -157,11 +161,11 @@ func TestMarkMonitorDeletedNotifies(t *testing.T) {
 		t.Fatalf("no config change notification")
 	}
 
-	first, _ := env.cfg.MonitorDeleted()
+	first, _ := deletedMarker(env.cfg)
 	if err := env.cfg.MarkMonitorDeleted(env.ctx, "other.devel.mon.ntppool.dev"); err != nil {
 		t.Fatalf("second MarkMonitorDeleted: %v", err)
 	}
-	again, _ := env.cfg.MonitorDeleted()
+	again, _ := deletedMarker(env.cfg)
 	if !again.At.Equal(first.At) || again.TLSName != first.TLSName {
 		t.Errorf("second MarkMonitorDeleted replaced the marker: %+v -> %+v", first, again)
 	}
@@ -208,7 +212,7 @@ func TestMonitorDeletedMarkerClearsOnNewAPIKey(t *testing.T) {
 			if err := env.cfg.MarkMonitorDeleted(env.ctx, deletedTestTLSName); err != nil {
 				t.Fatalf("MarkMonitorDeleted: %v", err)
 			}
-			if _, ok := env.cfg.MonitorDeleted(); !ok {
+			if !env.cfg.MonitorDeleted() {
 				t.Fatalf("marker not set")
 			}
 
@@ -218,7 +222,7 @@ func TestMonitorDeletedMarkerClearsOnNewAPIKey(t *testing.T) {
 			if err := env.cfg.Reload(env.ctx); err != nil {
 				t.Fatalf("Reload: %v", err)
 			}
-			if _, ok := env.cfg.MonitorDeleted(); ok {
+			if env.cfg.MonitorDeleted() {
 				t.Errorf("MonitorDeleted() = true after the key changed")
 			}
 			if env.api.configCalls.Load() == calls {
@@ -242,28 +246,25 @@ func TestMonitorDeletedMarkerClearsOnNewAPIKey(t *testing.T) {
 		})
 
 		second := newSecondConfig(t, env)
-		if _, ok := second.MonitorDeleted(); ok {
+		if second.MonitorDeleted() {
 			t.Errorf("MonitorDeleted() = true for a marker set under another key")
 		}
 	})
 }
 
 func TestStateFromOlderAgent(t *testing.T) {
-	dir := t.TempDir()
-	api := newFakeAPI(t)
-	t.Setenv("API_HOST", api.URL())
-	api.SetConfigResponse(deletedTestConfig("active", "active"))
-	createTestStateFile(t, dir, "key-old")
+	env, cleanup := setupTestConfig(t)
+	defer cleanup()
 
-	ctx := logger.NewContext(context.Background(), logger.Setup())
-	cfg, err := NewAppConfig(ctx, depenv.DeployDevel, dir, false)
-	if err != nil {
-		t.Fatalf("NewAppConfig: %v", err)
-	}
-	if _, ok := cfg.MonitorDeleted(); ok {
+	env.api.SetConfigResponse(deletedTestConfig("active", "active"))
+	createTestStateFile(t, env.tmpDir, "key-old")
+
+	calls := env.api.configCalls.Load()
+	cfg := newSecondConfig(t, env)
+	if cfg.MonitorDeleted() {
 		t.Errorf("MonitorDeleted() = true for a state.json without a marker")
 	}
-	if api.configCalls.Load() == 0 {
+	if env.api.configCalls.Load() == calls {
 		t.Errorf("NewAppConfig did not call the api")
 	}
 	if !cfg.IPv4().IsLive() {
@@ -278,10 +279,7 @@ func TestWaitFor(t *testing.T) {
 	if err := env.cfg.SetAPIKey("key-a"); err != nil {
 		t.Fatalf("SetAPIKey: %v", err)
 	}
-	deleted := func() bool {
-		_, ok := env.cfg.MonitorDeleted()
-		return ok
-	}
+	deleted := env.cfg.MonitorDeleted
 
 	t.Run("condition becomes true", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(env.ctx, 5*time.Second)
@@ -417,7 +415,7 @@ func TestHTTPConfigBothDeletedSaveError(t *testing.T) {
 	if _, err := env.cfg.LoadAPIAppConfig(env.ctx); err == nil {
 		t.Errorf("LoadAPIAppConfig: no error when saving the marker failed")
 	}
-	if _, ok := env.cfg.MonitorDeleted(); !ok {
+	if !env.cfg.MonitorDeleted() {
 		t.Errorf("MonitorDeleted() = false, want the in-memory marker")
 	}
 }

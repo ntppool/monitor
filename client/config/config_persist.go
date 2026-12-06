@@ -86,6 +86,9 @@ func (ac *appConfig) stateFilePrefix(filename string) string {
 }
 
 func (ac *appConfig) load(ctx context.Context) error {
+	ac.loadMu.Lock()
+	defer ac.loadMu.Unlock()
+
 	log := logger.FromContext(ctx)
 
 	// Log environment variables relevant to state management
@@ -157,7 +160,7 @@ func (ac *appConfig) load(ctx context.Context) error {
 	var apiDataChanged bool
 	// No calls with the key of a deleted monitor
 	if haveAPIKey && !monitorDeleted {
-		apiDataChanged, err = ac.LoadAPIAppConfig(ctx)
+		apiDataChanged, err = ac.loadAPIAppConfig(ctx, false)
 		if err != nil {
 			return err
 		}

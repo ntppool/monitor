@@ -69,20 +69,10 @@ func (f *fakeState) IPv6() config.IPConfig {
 	return f.v6
 }
 
-func (f *fakeState) AddressDeleted(is4 bool) bool {
-	if is4 {
-		return f.IPv4().IsDeleted()
-	}
-	return f.IPv6().IsDeleted()
-}
-
-func (f *fakeState) MonitorDeleted() (config.MonitorDeletedMarker, bool) {
+func (f *fakeState) MonitorDeleted() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.marker == nil {
-		return config.MonitorDeletedMarker{}, false
-	}
-	return *f.marker, true
+	return f.marker != nil
 }
 
 func (f *fakeState) MarkMonitorDeleted(_ context.Context, tlsName string) error {
@@ -134,6 +124,17 @@ func (f *fakeState) setStatus(is4 bool, s ntpdb.MonitorsStatus) {
 	}
 }
 
+func (f *fakeState) setIP(is4 bool, addr string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ip := netip.MustParseAddr(addr)
+	if is4 {
+		f.v4.IP = &ip
+	} else {
+		f.v6.IP = &ip
+	}
+}
+
 func (f *fakeState) setMarker(set bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -142,6 +143,12 @@ func (f *fakeState) setMarker(set bool) {
 	} else {
 		f.marker = nil
 	}
+}
+
+func (f *fakeState) waitCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.waits
 }
 
 func (f *fakeState) counts() (marks []string, reloads int) {
@@ -222,6 +229,13 @@ func TestHandleDeletedSignal(t *testing.T) {
 		{
 			name: "address deleted", err: func(t *testing.T) error { return deletedErr(t, testTLSName, true) },
 			reload: func(f *fakeState) error { f.setStatus(false, ntpdb.MonitorsStatusDeleted); return nil },
+			want:   true, reloads: 1,
+		},
+		{
+			// setup replaced the address under the same name; the family
+			// restarts with the new address
+			name: "address replaced", err: func(t *testing.T) error { return deletedErr(t, testTLSName, true) },
+			reload: func(f *fakeState) error { f.setIP(false, "2001:db8::11"); return nil },
 			want:   true, reloads: 1,
 		},
 		{
@@ -332,7 +346,7 @@ func TestRunSessions(t *testing.T) {
 			name: "deleted mid-session, once", once: true,
 			session:      func(*fakeState, int) error { return config.ErrMonitorDeleted },
 			wantErr:      config.ErrMonitorDeleted.Error(),
-			wantSessions: 1,
+			wantSessions: 1, wantCopies: 1,
 		},
 		{
 			name:         "other error",
@@ -408,6 +422,7 @@ func TestRunFamily(t *testing.T) {
 		name       string
 		status     ntpdb.MonitorsStatus
 		once       bool
+		sanityOnly bool
 		run        func(ctx context.Context, cancel context.CancelFunc, f *fakeState, call int) error
 		onWait     func(f *fakeState, n int)
 		wantErr    error
@@ -427,31 +442,46 @@ func TestRunFamily(t *testing.T) {
 			wantRuns: 1, wantCopies: 1,
 		},
 		{
+			// The 1st wait is the watcher during the 1st run: the address
+			// is deleted. The 2nd is the activation wait: it is live
+			// again. The watcher of the 2nd run finds nothing.
 			name: "deleted while running", status: ntpdb.MonitorsStatusActive,
 			run: func(ctx context.Context, cancel context.CancelFunc, f *fakeState, call int) error {
 				if call == 1 {
-					f.setStatus(false, ntpdb.MonitorsStatusDeleted)
-					return fmt.Errorf("monitor: %w", config.ErrAddressDeleted)
+					<-ctx.Done()
+					return nil
 				}
 				cancel()
 				return nil
 			},
 			onWait: func(f *fakeState, n int) {
-				if n == 1 {
+				switch n {
+				case 1:
+					f.setStatus(false, ntpdb.MonitorsStatusDeleted)
+				case 2:
 					f.setStatus(false, ntpdb.MonitorsStatusActive)
 				}
 			},
 			wantRuns: 2, wantCopies: 1,
 		},
 		{
-			// the batch error can reach runFamily before the family
-			// watcher cancels its context
+			// the batch error's Reload recorded the deletion, but the
+			// watcher hasn't seen it; runUntil checks the address itself
 			name: "deleted while running, raw error, once", status: ntpdb.MonitorsStatusActive, once: true,
 			run: func(ctx context.Context, cancel context.CancelFunc, f *fakeState, call int) error {
 				f.setStatus(false, ntpdb.MonitorsStatusDeleted)
 				return errors.New("getting server list: not_found: monitor address deleted")
 			},
 			wantErr: config.ErrAddressDeleted, wantRuns: 1, wantCopies: 1,
+		},
+		{
+			// no config manager runs, so waiting for activation never ends
+			name: "deleted at start, sanity-only", status: ntpdb.MonitorsStatusDeleted, sanityOnly: true,
+			wantErr: config.ErrAddressDeleted, wantCopies: 1,
+		},
+		{
+			name: "paused, once", status: ntpdb.MonitorsStatusPaused, once: true,
+			wantLog: "IPv6 status is paused; not waiting for activation",
 		},
 		{
 			name: "paused", status: ntpdb.MonitorsStatusPaused,
@@ -472,7 +502,7 @@ func TestRunFamily(t *testing.T) {
 			log, buf := testLogger()
 
 			runs := 0
-			cmd := &monitorCmd{Once: tt.once}
+			cmd := &monitorCmd{Once: tt.once, SanityOnly: tt.sanityOnly}
 			err := cmd.runFamily(ctx, log, false, st, func(ctx context.Context, ipc config.IPConfig) error {
 				runs++
 				if tt.run == nil {
@@ -503,97 +533,60 @@ func TestRunFamily(t *testing.T) {
 	}
 }
 
-func TestWatchAddressDeleted(t *testing.T) {
-	t.Run("deleted", func(t *testing.T) {
-		st := newFakeState()
-		st.onWait = func(f *fakeState, n int) { f.setStatus(false, ntpdb.MonitorsStatusDeleted) }
-		famCtx, cancel := context.WithCancelCause(t.Context())
-		defer cancel(nil)
-
-		go watchAddressDeleted(famCtx, st, false, cancel)
-
-		select {
-		case <-famCtx.Done():
-		case <-time.After(time.Second):
-			t.Fatal("watcher did not cancel the family context")
-		}
-		if got := context.Cause(famCtx); !errors.Is(got, config.ErrAddressDeleted) {
-			t.Errorf("cause = %v, want %v", got, config.ErrAddressDeleted)
-		}
-	})
-
-	t.Run("other family deleted is ignored", func(t *testing.T) {
-		st := newFakeState()
-		st.onWait = func(f *fakeState, n int) { f.setStatus(true, ntpdb.MonitorsStatusDeleted) }
-		famCtx, cancel := context.WithCancelCause(t.Context())
-		defer cancel(nil)
-
-		done := make(chan struct{})
-		go func() {
-			watchAddressDeleted(famCtx, st, false, cancel)
-			close(done)
-		}()
-		select {
-		case <-famCtx.Done():
-			t.Fatalf("family context ended: %v", context.Cause(famCtx))
-		case <-time.After(50 * time.Millisecond):
-		}
-		cancel(context.Canceled)
-		<-done
-	})
-
-	t.Run("parent ends first", func(t *testing.T) {
-		st := newFakeState()
-		parent, stop := context.WithCancel(t.Context())
-		famCtx, cancel := context.WithCancelCause(parent)
-		defer cancel(nil)
-
-		done := make(chan struct{})
-		go func() {
-			watchAddressDeleted(famCtx, st, false, cancel)
-			close(done)
-		}()
-		stop()
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("watcher did not return when ctx ended")
-		}
-		if got := context.Cause(famCtx); !errors.Is(got, context.Canceled) {
-			t.Errorf("cause = %v, want %v", got, context.Canceled)
-		}
-	})
-}
-
-func TestRunUntilDeleted(t *testing.T) {
+func TestRunUntil(t *testing.T) {
 	errWork := errors.New("work failed")
 	tests := []struct {
-		name    string
-		onWait  func(f *fakeState, n int)
-		work    func(ctx context.Context) error
-		wantErr error
+		name   string
+		onWait func(f *fakeState, n int)
+		// work gets the fake and a func that cancels the parent context
+		work      func(ctx context.Context, f *fakeState, cancelParent context.CancelFunc) error
+		wantErr   error
+		wantCause error // the cause of work's context when work returned
 	}{
 		{
 			// --once and --sanity-only: the work ends on its own
 			name:    "work ends",
-			work:    func(ctx context.Context) error { return nil },
+			work:    func(context.Context, *fakeState, context.CancelFunc) error { return nil },
 			wantErr: nil,
 		},
 		{
 			name:    "work fails",
-			work:    func(ctx context.Context) error { return errWork },
+			work:    func(context.Context, *fakeState, context.CancelFunc) error { return errWork },
 			wantErr: errWork,
 		},
 		{
-			name: "monitor deleted",
+			name: "cond holds while work blocks",
 			onWait: func(f *fakeState, n int) {
 				_ = f.MarkMonitorDeleted(context.Background(), testTLSName)
 			},
-			work: func(ctx context.Context) error {
+			work: func(ctx context.Context, _ *fakeState, _ context.CancelFunc) error {
 				<-ctx.Done()
-				return nil
+				return ctx.Err()
+			},
+			wantErr:   config.ErrMonitorDeleted,
+			wantCause: config.ErrMonitorDeleted,
+		},
+		{
+			// the watcher waits, without a hook, until runUntil stops it
+			name: "cond holds when work returns",
+			work: func(ctx context.Context, f *fakeState, _ context.CancelFunc) error {
+				for f.waitCount() == 0 {
+					time.Sleep(time.Millisecond)
+				}
+				_ = f.MarkMonitorDeleted(ctx, testTLSName)
+				return errWork
 			},
 			wantErr: config.ErrMonitorDeleted,
+		},
+		{
+			name: "parent ctx cancelled",
+			work: func(ctx context.Context, _ *fakeState, cancelParent context.CancelFunc) error {
+				cancelParent()
+				<-ctx.Done()
+				return errWork
+			},
+			wantErr:   errWork,
+			wantCause: context.Canceled,
 		},
 	}
 	for _, tt := range tests {
@@ -603,16 +596,95 @@ func TestRunUntilDeleted(t *testing.T) {
 			st := newFakeState()
 			st.onWait = tt.onWait
 
+			var workCause error
 			done := make(chan error, 1)
-			go func() { done <- runUntilDeleted(ctx, st, tt.work) }()
+			go func() {
+				done <- runUntil(ctx, st, st.MonitorDeleted, config.ErrMonitorDeleted, func(ctx context.Context) error {
+					err := tt.work(ctx, st, cancel)
+					workCause = context.Cause(ctx)
+					return err
+				})
+			}()
 
 			select {
 			case err := <-done:
 				if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
 					t.Errorf("err = %v, want %v", err, tt.wantErr)
 				}
+				if !errors.Is(workCause, tt.wantCause) || (tt.wantCause == nil && workCause != nil) {
+					t.Errorf("work's context cause = %v, want %v", workCause, tt.wantCause)
+				}
 			case <-time.After(2 * time.Second):
-				t.Fatal("runUntilDeleted did not return")
+				t.Fatal("runUntil did not return")
+			}
+		})
+	}
+}
+
+func TestRunFamilyAddressReplaced(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	st := newFakeState()
+	// the family watcher's first wait sees the new address
+	st.onWait = func(f *fakeState, n int) {
+		if n == 1 {
+			f.setIP(false, "2001:db8::11")
+		}
+	}
+	log, _ := testLogger()
+
+	var ips []string
+	cmd := &monitorCmd{}
+	err := cmd.runFamily(ctx, log, false, st, func(ctx context.Context, ipc config.IPConfig) error {
+		ips = append(ips, ipc.IP.String())
+		if len(ips) == 1 {
+			<-ctx.Done()
+			return nil
+		}
+		cancel()
+		return nil
+	})
+	if err != nil {
+		t.Errorf("err = %v, want nil", err)
+	}
+	if fmt.Sprint(ips) != "[2001:db8::10 2001:db8::11]" {
+		t.Errorf("runs with %v, want the old and then the new address", ips)
+	}
+}
+
+func TestRunFamilies(t *testing.T) {
+	errX := errors.New("x")
+	tests := []struct {
+		name        string
+		first       error
+		want        error
+		wantStopped bool
+	}{
+		// --once: a deleted family doesn't stop the live one
+		{name: "address deleted", first: config.ErrAddressDeleted, want: config.ErrAddressDeleted},
+		{name: "other error", first: errX, want: errX, wantStopped: true},
+		{name: "no error", first: nil, want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stopped bool
+			err := runFamilies(t.Context(),
+				func(ctx context.Context) error { return tt.first },
+				func(ctx context.Context) error {
+					select {
+					case <-ctx.Done():
+						stopped = true
+					case <-time.After(100 * time.Millisecond):
+					}
+					return nil
+				},
+			)
+			if !errors.Is(err, tt.want) || (tt.want == nil && err != nil) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+			if stopped != tt.wantStopped {
+				t.Errorf("live family stopped = %v, want %v", stopped, tt.wantStopped)
 			}
 		})
 	}

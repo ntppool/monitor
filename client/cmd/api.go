@@ -36,7 +36,7 @@ func (cmd *apiOkCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	log.InfoContext(ctx, "Running API diagnostics", "env", cli.DeployEnv)
 
 	// A deleted monitor has nothing to diagnose; say so and make no calls
-	if _, deleted := cli.Config.MonitorDeleted(); deleted {
+	if cli.Config.MonitorDeleted() {
 		logMonitorDeleted(ctx, log, cli.Config)
 		return config.ErrMonitorDeleted
 	}
@@ -127,11 +127,11 @@ func (cmd *apiOkCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	}
 
 	for _, is4 := range []bool{true, false} {
-		if cli.Config.AddressDeleted(is4) {
+		if familyConfig(cli.Config, is4).IsDeleted() {
 			logAddressDeleted(ctx, log, cli.Config, is4)
 		}
 	}
-	if _, deleted := cli.Config.MonitorDeleted(); deleted {
+	if cli.Config.MonitorDeleted() {
 		logMonitorDeleted(ctx, log, cli.Config)
 		return config.ErrMonitorDeleted
 	}
@@ -258,15 +258,13 @@ func testGRPCAPI(ctx context.Context, cli *ClientCmd, log *slog.Logger) error {
 	return nil
 }
 
-// checkFamilyConfig calls GetConfig for the family's address. A
-// MonitorDeleted detail for the agent's own name is logged with the advice
-// to register again, and returned wrapped around config.ErrAddressDeleted
-// or config.ErrMonitorDeleted. It doesn't change the saved state.
+// checkFamilyConfig calls GetConfig for the family's address; the family
+// is one familiesToCheck returned, so it has an address. A MonitorDeleted
+// detail for the agent's own name is logged with the advice to register
+// again, and returned wrapped around config.ErrAddressDeleted or
+// config.ErrMonitorDeleted. It doesn't change the saved state.
 func checkFamilyConfig(ctx context.Context, log *slog.Logger, client apiv2connect.MonitorServiceClient, st agentState, is4 bool) (*apiv2.GetConfigResponse, error) {
 	ipc := familyConfig(st, is4)
-	if ipc.IP == nil {
-		return nil, fmt.Errorf("%s address not configured", familyName(is4))
-	}
 
 	cfg, err := client.GetConfig(ctx, &apiv2.GetConfigRequest{MonId: ipc.IP.String()})
 	if err == nil {
