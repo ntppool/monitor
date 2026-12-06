@@ -551,3 +551,62 @@ func TestRule6StopsAtTestingTarget(t *testing.T) {
 		})
 	}
 }
+
+// Rule 6's fallback promotes unhealthy candidates when a server starts the
+// review without testing monitors. On the next review they are unhealthy
+// testing rows (candidateOut), and Rule 2 removes them only down to its
+// safe threshold for testing (3), so the server doesn't drop back to 0
+// testing monitors and Rule 6 doesn't promote again.
+func TestRule6UnhealthyFallbackNextReview(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	tests := []struct {
+		name        string
+		healthLimit int
+		wantFirst   int // testing after the first review
+		wantSecond  int // testing after the second review
+	}{
+		{name: "default health_promotions", healthLimit: 3, wantFirst: 3, wantSecond: 3},
+		{name: "health_promotions 10", healthLimit: 10, wantFirst: 5, wantSecond: 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := budgetScenario(7, 0, 8, 0, 50)
+			for i := range rows {
+				if rows[i].monitor.ServerStatus == ntpdb.ServerScoresStatusCandidate {
+					rows[i].monitor.IsHealthy = false
+					rows[i].recommendedState = candidateOut
+				}
+			}
+
+			review := func(rows []evaluatedMonitor, counts ntpdb.GetServerPromotionCountsRow) ([]evaluatedMonitor, int, int64) {
+				budget := newPromotionBudget(counts, serverMode{}, tt.healthLimit)
+				changes := sl.applySelectionRules(context.Background(), rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{}, budget)
+				status := statusAfter(changes)
+				next := make([]evaluatedMonitor, len(rows))
+				testing := 0
+				for i, em := range rows {
+					em.monitor.ServerStatus = status(em)
+					if em.monitor.ServerStatus == ntpdb.ServerScoresStatusTesting {
+						testing++
+					}
+					next[i] = em
+				}
+				for _, c := range changes {
+					t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+				}
+				return next, testing, budget.intoTesting
+			}
+
+			rows, testing, intoTesting := review(rows, ntpdb.GetServerPromotionCountsRow{})
+			if testing != tt.wantFirst {
+				t.Errorf("testing after the first review = %d, want %d", testing, tt.wantFirst)
+			}
+			_, testing, _ = review(rows, ntpdb.GetServerPromotionCountsRow{IntoTesting: intoTesting})
+			if testing != tt.wantSecond {
+				t.Errorf("testing after the second review = %d, want %d", testing, tt.wantSecond)
+			}
+		})
+	}
+}
