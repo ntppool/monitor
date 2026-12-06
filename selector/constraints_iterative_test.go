@@ -37,28 +37,25 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 		row.Healthy = true
 		return row
 	}
+	// withStep sets the averages GetMonitorPriority ranks equal priorities by
+	withStep := func(row ntpdb.GetMonitorPriorityRow, step float64, rtt int32) ntpdb.GetMonitorPriorityRow {
+		row.AvgStep = step
+		row.AvgRtt = rtt
+		return row
+	}
+	// unhealthyRow gives a row samples with a negative average step
+	unhealthyRow := func(row ntpdb.GetMonitorPriorityRow) ntpdb.GetMonitorPriorityRow {
+		row.Count = 12
+		row.AvgStep = -0.5
+		return row
+	}
 
 	tests := []struct {
 		name                string
 		monitors            []ntpdb.GetMonitorPriorityRow
-		leaving             []int64        // rows that leave anyway (see leavesAnyway)
 		expectedViolations  map[int64]bool // monitor ID -> should have violation
 		expectedViolationID []int64        // monitors that should have violations
 	}{
-		{
-			// 3 has no samples, so its priority is 0; it leaves anyway
-			// and doesn't count, so 1 and 2 are within the limit
-			name: "silent_row_leaving_is_not_counted",
-			monitors: []ntpdb.GetMonitorPriorityRow{
-				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
-				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 30, 2)),
-				createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 0, 2),
-			},
-			leaving: []int64{3},
-			expectedViolations: map[int64]bool{
-				1: false, 2: false, 3: false,
-			},
-		},
 		{
 			// ranked as GetMonitorPriority ranks: rows with samples, then
 			// healthy rows, before priority; so the row without samples
@@ -68,6 +65,43 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
 				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 30, 2)),
 				createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 0, 2),
+			},
+			expectedViolations: map[int64]bool{
+				1: false, 2: false, 3: true,
+			},
+		},
+		{
+			// equal priority: GetMonitorPriority ranks the higher avg_step
+			// first, then the lower avg_rtt, before the monitor id
+			name: "equal_priority_higher_avg_step_wins",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				withStep(sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)), 0.5, 20),
+				withStep(sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 20, 2)), 0.9, 20),
+				withStep(sampled(createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 20, 2)), 0.7, 20),
+			},
+			expectedViolations: map[int64]bool{
+				1: true, 2: false, 3: false,
+			},
+		},
+		{
+			name: "equal_priority_and_step_lower_avg_rtt_wins",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				withStep(sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)), 0.9, 30),
+				withStep(sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 20, 2)), 0.9, 10),
+				withStep(sampled(createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 20, 2)), 0.9, 20),
+			},
+			expectedViolations: map[int64]bool{
+				1: true, 2: false, 3: false,
+			},
+		},
+		{
+			// the account is one over its limit; the unhealthy row ranks
+			// after the healthy ones and is the one flagged
+			name: "unhealthy_row_flagged_over_healthy",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 30, 2)),
+				unhealthyRow(createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 10, 2)),
 			},
 			expectedViolations: map[int64]bool{
 				1: false, 2: false, 3: true,
@@ -168,11 +202,7 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			leaving := map[int64]bool{}
-			for _, id := range tt.leaving {
-				leaving[id] = true
-			}
-			violations := sl.checkAccountConstraintsIterative(tt.monitors, leaving)
+			violations := sl.checkAccountConstraintsIterative(tt.monitors)
 
 			// Check that expected violations match
 			for monitorID, shouldHaveViolation := range tt.expectedViolations {
@@ -210,7 +240,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 	}
 
 	t.Run("empty_monitors_list", func(t *testing.T) {
-		violations := sl.checkAccountConstraintsIterative([]ntpdb.GetMonitorPriorityRow{}, nil)
+		violations := sl.checkAccountConstraintsIterative([]ntpdb.GetMonitorPriorityRow{})
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for empty list, got %d", len(violations))
 		}
@@ -226,7 +256,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    createAccountFlags(2),
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors, nil)
+		violations := sl.checkAccountConstraintsIterative(monitors)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for monitors without accounts, got %d", len(violations))
 		}
@@ -242,7 +272,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    createAccountFlags(2),
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors, nil)
+		violations := sl.checkAccountConstraintsIterative(monitors)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for candidate monitors, got %d", len(violations))
 		}
@@ -272,7 +302,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    nil, // no flags
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors, nil)
+		violations := sl.checkAccountConstraintsIterative(monitors)
 
 		// Should use default limit of 2, so monitor 3 (worst) should be flagged
 		if len(violations) != 1 {

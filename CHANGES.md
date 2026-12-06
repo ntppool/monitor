@@ -11,7 +11,7 @@
 ### Selector
 - Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.
 - Fix: an unhealthy active or testing monitor kept its /20 (/44) place, so a healthy monitor in the same network got a `network_diversity` violation and could be swapped out while the unhealthy one stayed.
-- Fix: a monitor without recent samples counted as the best monitor of its account, so a healthy monitor of the same account got a `limit` violation and could be swapped out. Rows that are leaving anyway (no samples, unhealthy, paused, hard violation) no longer count toward the account limit, and the rest are ranked as for promotions.
+- Fix: a monitor without recent samples counted as the best monitor of its account, so a healthy monitor of the same account got a `limit` violation and could be swapped out. The account limit now ranks an account's monitors as for promotions, so the monitor without samples or an unhealthy one gets the violation.
 - Fix: a server 5 or more candidates short got no trials at all when the batch's network and account spread refused every `reserve` row. It now gets the single `trial_start` every `trial_every`, as a server fewer than 5 short does.
 - Fix: a server that was never reviewed was reviewed last among the servers that are due, so with more than 10 overdue servers a new server could wait until the backlog cleared. It now comes first.
 - Fix: `selector_monitor_servers` counted rows on deleted servers.
