@@ -887,6 +887,14 @@ func (sl *Selector) applySelectionRules(
 		selCtx.planned.apply(changes)
 	}
 
+	// unchanged leaves out the rows changed earlier in the review, so a
+	// rule doesn't promote, swap out or demote a row a rule before it
+	// already moved. Rules 1, 2 and 1.5 pick rows by recommended state and
+	// can't pick each other's rows, so they get the full lists.
+	unchanged := func(monitors []evaluatedMonitor) []evaluatedMonitor {
+		return withoutChanged(monitors, allChanges)
+	}
+
 	// Rule 1 (Immediate Blocking): Remove monitors that should be blocked immediately
 	rule1Changes := sl.applyRule1ImmediateBlocking(ctx, selCtx, activeMonitors, testingMonitors)
 	record(rule1Changes)
@@ -918,7 +926,7 @@ func (sl *Selector) applySelectionRules(
 		slog.Int("active_count", state.activeCount),
 		slog.Int("testing_count", state.testingCount),
 	)
-	rule3Result := sl.applyRule3TestingToActivePromotion(ctx, selCtx, testingMonitors, activeMonitors, workingAccountLimits, state.activeCount, state.testingCount)
+	rule3Result := sl.applyRule3TestingToActivePromotion(ctx, selCtx, unchanged(testingMonitors), unchanged(activeMonitors), workingAccountLimits, state.activeCount, state.testingCount)
 	record(rule3Result.changes)
 	state.activeCount = rule3Result.activeCount
 	state.testingCount = rule3Result.testingCount
@@ -940,12 +948,12 @@ func (sl *Selector) applySelectionRules(
 		slog.Int("candidates", len(candidateMonitors)),
 		slog.Int("testing", len(testingMonitors)),
 	)
-	rule5Result := sl.applyRule5CandidateToTestingPromotion(ctx, selCtx, candidateMonitors, testingMonitors, workingAccountLimits, state.activeCount, state.testingCount)
+	rule5Result := sl.applyRule5CandidateToTestingPromotion(ctx, selCtx, unchanged(candidateMonitors), unchanged(testingMonitors), workingAccountLimits, state.activeCount, state.testingCount)
 	record(rule5Result.changes)
 	state.testingCount = rule5Result.testingCount
 
 	// Rule 2.5 (Testing Pool Management): Demote excess testing monitors based on dynamic target
-	rule2_5Result := sl.applyRule2_5TestingPoolManagement(ctx, selCtx, testingMonitors, state.activeCount, state.testingCount, allChanges)
+	rule2_5Result := sl.applyRule2_5TestingPoolManagement(ctx, selCtx, unchanged(testingMonitors), state.activeCount, state.testingCount, allChanges)
 	record(rule2_5Result.changes)
 	state.testingCount = rule2_5Result.testingCount
 
@@ -955,7 +963,7 @@ func (sl *Selector) applySelectionRules(
 
 	// Rule 6 (Bootstrap Promotion): Bootstrap case - if no testing monitors exist, promote candidates.
 	// Candidates Rule 5 already promoted are left out so they aren't promoted twice.
-	rule6Result := sl.applyRule6BootstrapPromotion(ctx, selCtx, testingMonitors, withoutChanged(candidateMonitors, allChanges), workingAccountLimits, state.activeCount, state.testingCount)
+	rule6Result := sl.applyRule6BootstrapPromotion(ctx, selCtx, testingMonitors, unchanged(candidateMonitors), workingAccountLimits, state.activeCount, state.testingCount)
 	record(rule6Result.changes)
 	state.testingCount = rule6Result.testingCount
 

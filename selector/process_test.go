@@ -805,3 +805,84 @@ func TestSelectionRulesFillPromotionNotReusedAsReplacer(t *testing.T) {
 		t.Errorf("changes to %v, want %v; changes: %+v", final, want, changes)
 	}
 }
+
+// A rule doesn't change a row a rule before it changed in the same review.
+func TestSelectionRulesSkipRowsChangedEarlier(t *testing.T) {
+	const (
+		active    = ntpdb.ServerScoresStatusActive
+		testing_  = ntpdb.ServerScoresStatusTesting
+		candidate = ntpdb.ServerScoresStatusCandidate
+	)
+	// row is a sampled row; lower ids have the better priority.
+	type row struct {
+		id     int64
+		status ntpdb.ServerScoresStatus
+		count  int64
+	}
+	ids := func(from, to int64, status ntpdb.ServerScoresStatus, count int64) []row {
+		var rows []row
+		for id := from; id < to; id++ {
+			rows = append(rows, row{id, status, count})
+		}
+		return rows
+	}
+
+	tests := []struct {
+		name string
+		rows []row
+		want map[int64]ntpdb.ServerScoresStatus
+	}{
+		{
+			// Rule 1.5 demotes 27 and 28; Rule 3's swap takes 26, not 28
+			// again, so active ends at the target of 7.
+			name: "rule 3 swap doesn't take a row rule 1.5 demoted",
+			rows: append(ids(20, 29, active, 40), row{5, testing_, 40}),
+			want: map[int64]ntpdb.ServerScoresStatus{27: testing_, 28: testing_, 26: testing_, 5: active},
+		},
+		{
+			// With no active monitors Rule 3 promotes 60, the only testing
+			// row with enough samples for active. Rule 5 swaps out 50,
+			// not 60.
+			name: "rule 5 swap doesn't take a row rule 3 promoted",
+			rows: append([]row{{50, testing_, 20}, {60, testing_, 40}}, ids(10, 13, candidate, 20)...),
+			want: map[int64]ntpdb.ServerScoresStatus{60: active, 10: testing_, 11: testing_, 12: testing_, 50: candidate},
+		},
+		{
+			// Rule 3 promotes 40, the worst testing row and the only one
+			// with enough samples for active. Rule 2.5 trims 35 instead.
+			name: "rule 2.5 doesn't demote a row rule 3 promoted",
+			rows: append(append(ids(10, 16, active, 40), ids(30, 36, testing_, 20)...), row{40, testing_, 40}),
+			want: map[int64]ntpdb.ServerScoresStatus{40: active, 35: candidate},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sl := &Selector{log: slog.Default()}
+			var rows []evaluatedMonitor
+			for _, r := range tt.rows {
+				rows = append(rows, sampledMonitor(sl, r.id, r.status, true, r.count))
+			}
+
+			changes := sl.applySelectionRules(
+				context.Background(), rows, &serverInfo{ID: 1982}, accountLimitsFor(rows),
+				sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
+			)
+
+			seen := map[int64]int{}
+			final := map[int64]ntpdb.ServerScoresStatus{}
+			for _, c := range changes {
+				seen[c.monitorID]++
+				final[c.monitorID] = c.toStatus
+			}
+			for id, n := range seen {
+				if n > 1 {
+					t.Errorf("monitor %d changed %d times; changes: %+v", id, n, changes)
+				}
+			}
+			if !maps.Equal(final, tt.want) {
+				t.Errorf("changes to %v, want %v; changes: %+v", final, tt.want, changes)
+			}
+		})
+	}
+}
