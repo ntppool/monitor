@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"go.ntppool.org/monitor/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"
 )
 
@@ -37,7 +38,7 @@ func (sl *Selector) testingToActive() promotionStep {
 		rule:              "rule 3",
 		from:              ntpdb.ServerScoresStatusTesting,
 		to:                ntpdb.ServerScoresStatusActive,
-		minCount:          sl.minCountForActive(),
+		minCount:          monitorsettings.Derive(sl.currentSettings()).TestingRequired,
 		fillReason:        "promotion to active",
 		swapPromoteReason: "active-testing swap (promote)",
 		swapDemoteReason:  "active-testing swap (demote)",
@@ -52,7 +53,7 @@ func (sl *Selector) candidateToTesting() promotionStep {
 		rule:              "rule 5",
 		from:              ntpdb.ServerScoresStatusCandidate,
 		to:                ntpdb.ServerScoresStatusTesting,
-		minCount:          sl.minCountForTesting(),
+		minCount:          monitorsettings.Derive(sl.currentSettings()).CandidateRequired,
 		fillEligible:      globallyLive,
 		fillReason:        "candidate to testing",
 		swapPromoteReason: "replacement promotion",

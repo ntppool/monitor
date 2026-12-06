@@ -576,7 +576,7 @@ func TestRule5_RealWorldAccount351Scenario(t *testing.T) {
 			RTT:          0.32, // From SQL data
 			IsHealthy:    true,
 			HasMetrics:   true,
-			Count:        249, // From SQL data - well above minCountForTesting
+			Count:        249, // From SQL data - well above the candidate → testing threshold
 		},
 		recommendedState: candidateIn,
 		currentViolation: &constraintViolation{Type: violationNone},
@@ -593,7 +593,7 @@ func TestRule5_RealWorldAccount351Scenario(t *testing.T) {
 			RTT:          10.14, // From SQL data
 			IsHealthy:    true,
 			HasMetrics:   true,
-			Count:        12, // From SQL data - meets minCountForTesting (9)
+			Count:        12, // From SQL data - meets the candidate → testing threshold (9)
 		},
 		recommendedState: candidateIn,
 		currentViolation: &constraintViolation{Type: violationNone},

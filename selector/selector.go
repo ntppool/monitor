@@ -236,22 +236,6 @@ func (sl *Selector) currentSettings() monitorsettings.MonitorSettings {
 	return sl.settings.Current()
 }
 
-// minCountForActive returns the per-Run sample-count threshold for the
-// testing -> active promotion, derived from the current interval_testing
-// and sample_window.
-func (sl *Selector) minCountForActive() int64 {
-	s := sl.currentSettings()
-	return monitorsettings.RequiredCountForActive(s.IntervalTesting.Duration, s.SampleWindow.Duration)
-}
-
-// minCountForTesting returns the sample-count threshold for the
-// candidate -> testing promotion, derived from the current
-// interval_candidate and candidate_window.
-func (sl *Selector) minCountForTesting() int64 {
-	s := sl.currentSettings()
-	return monitorsettings.RequiredCountForTesting(s.IntervalCandidate.Duration, s.CandidateWindow.Duration)
-}
-
 // trackMonitorServerCounts refreshes the selector_monitor_servers metric
 // every interval until ctx is done.
 func (sl *Selector) trackMonitorServerCounts(ctx context.Context, interval time.Duration) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	shared "go.ntppool.org/common/config/monitorsettings"
+	"go.ntppool.org/monitor/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"
 )
 
@@ -109,7 +110,7 @@ func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedM
 		pick:                 sl.pickReserve,
 		pool:                 settings.CandidatePool,
 		window:               settings.CandidateWindow.Duration,
-		minCount:             sl.minCountForTesting(),
+		minCount:             monitorsettings.Derive(settings).CandidateRequired,
 	}
 }
 
