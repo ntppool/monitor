@@ -746,3 +746,57 @@ func TestLeavesAnyway(t *testing.T) {
 		})
 	}
 }
+
+// A row over its account limit that also breaks a hard constraint (same
+// account, same subnet as the server) gets the hard violation, so it is
+// removed and paused. Before the fix the account limit came first: the row
+// got `limit`, a soft violation, and a healthy one stayed until a swap.
+func TestEvaluateMonitorsHardViolationBeforeLimit(t *testing.T) {
+	const serverAccount = 5
+	server := &serverInfo{ID: 1, AccountID: ptr(serverAccount), IP: "203.0.113.1", IPVersion: "v4"}
+
+	tests := []struct {
+		name      string
+		row       evaluatedMonitor
+		wantType  constraintViolationType
+		wantState candidateState
+	}{
+		{
+			name:      "same account",
+			row:       trialRow(10, ntpdb.ServerScoresStatusActive, withIP("192.0.2.10"), withAccount(serverAccount)),
+			wantType:  violationAccount,
+			wantState: candidateOut,
+		},
+		{
+			name:      "same subnet",
+			row:       trialRow(11, ntpdb.ServerScoresStatusActive, withIP("203.0.113.11"), withAccount(7)),
+			wantType:  violationNetworkSameSubnet,
+			wantState: candidateOut,
+		},
+		{
+			name:      "limit only",
+			row:       trialRow(12, ntpdb.ServerScoresStatusActive, withIP("198.51.100.12"), withAccount(7)),
+			wantType:  violationLimit,
+			wantState: candidateReplace,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sl := &Selector{log: slog.Default()}
+			m := tt.row.monitor
+			limitViolations := map[int64]*constraintViolation{
+				m.ID: {Type: violationLimit, Details: "over the account limit"},
+			}
+
+			evaluated := sl.evaluateMonitors([]monitorCandidate{m}, server, map[int64]*accountLimit{}, limitViolations)
+
+			em := evaluated[0]
+			if em.currentViolation.Type != tt.wantType {
+				t.Errorf("violation = %q, want %q", em.currentViolation.Type, tt.wantType)
+			}
+			if em.recommendedState != tt.wantState {
+				t.Errorf("state = %v, want %v", em.recommendedState, tt.wantState)
+			}
+		})
+	}
+}

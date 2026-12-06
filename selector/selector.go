@@ -285,11 +285,12 @@ func (sl *Selector) ProcessServerSimulation(ctx context.Context, db ntpdb.Querie
 }
 
 // evaluateMonitors checks the constraints of every row of a server, on every
-// review, so a change of the constraint rules is noticed. An account limit
-// violation (accountLimitViolations, from checkAccountConstraintsIterative)
-// comes first, then the constraints against the server (subnet, same
-// account), then network diversity, which leaves out the rows that are
-// leaving anyway. Candidate and reserve rows also get testingViolation.
+// review, so a change of the constraint rules is noticed. The constraints
+// against the server (subnet, same account) come first, so such a row is
+// paused, then an account limit violation (accountLimitViolations, from
+// checkAccountConstraintsIterative), then network diversity, which leaves
+// out the rows that are leaving anyway. Candidate and reserve rows also get
+// testingViolation.
 func (sl *Selector) evaluateMonitors(
 	monitors []monitorCandidate,
 	server *serverInfo,
@@ -299,10 +300,9 @@ func (sl *Selector) evaluateMonitors(
 	violations := make([]*constraintViolation, len(monitors))
 	leaving := make(map[int64]bool)
 	for i := range monitors {
-		if violation, hasAccountViolation := accountLimitViolations[monitors[i].ID]; hasAccountViolation {
+		violations[i] = sl.checkNonAccountConstraints(&monitors[i], server)
+		if violation, ok := accountLimitViolations[monitors[i].ID]; ok && violations[i].Type == violationNone {
 			violations[i] = violation
-		} else {
-			violations[i] = sl.checkNonAccountConstraints(&monitors[i], server)
 		}
 		if leavesAnyway(monitors[i], violations[i]) {
 			leaving[monitors[i].ID] = true
