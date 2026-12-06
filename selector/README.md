@@ -169,7 +169,11 @@ status log and the sample counts, never health:
    random `reserve` row without a violation, of a globally active or testing
    monitor that `monitor-api` heard from in the last 7 days
    (`monitors.last_seen`; never counts as silent), becomes a candidate,
-   reason `trial_start`.
+   reason `trial_start`. This single pick also runs when the server is
+   short enough for a batch but the caps refuse every eligible row; it
+   isn't held to the caps, so a server whose `reserve` rows all share a
+   network or account with its rows still gets a trial every
+   `trial_every`.
 
    Neither a batch nor the single pick takes the row of a monitor whose
    candidate row on the server moved to `reserve` within `trial_every`

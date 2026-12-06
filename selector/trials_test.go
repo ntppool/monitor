@@ -633,6 +633,21 @@ func TestApplyTrialRuleBackfill(t *testing.T) {
 			notPicked: []int64{600, 601, 602, 700, 701, 702, 800, 801, 802},
 		},
 		{
+			// short 5; every eligible reserve row is in the /20 of a
+			// candidate, so the caps refuse them all and the batch is
+			// empty: the single start still runs after trial_every
+			name:        "caps refuse every row: one trial starts when due",
+			candidates:  backfillRows(1, 31, cand, onTrial()),
+			reserves:    backfillRows(500, 3, res, ownAccount(), withIP(netIP(1))),
+			trialDue:    true,
+			trialStarts: 1,
+		},
+		{
+			name:       "caps refuse every row, trial started recently: nothing",
+			candidates: backfillRows(1, 31, cand, onTrial()),
+			reserves:   backfillRows(500, 3, res, ownAccount(), withIP(netIP(1))),
+		},
+		{
 			name:       "no eligible rows",
 			candidates: backfillRows(1, 10, cand, onTrial()),
 			reserves:   backfillRows(500, 5, res, silent()),

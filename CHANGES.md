@@ -12,6 +12,7 @@
 - Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.
 - Fix: an unhealthy active or testing monitor kept its /20 (/44) place, so a healthy monitor in the same network got a `network_diversity` violation and could be swapped out while the unhealthy one stayed.
 - Fix: a monitor without recent samples counted as the best monitor of its account, so a healthy monitor of the same account got a `limit` violation and could be swapped out. Rows that are leaving anyway (no samples, unhealthy, paused, hard violation) no longer count toward the account limit, and the rest are ranked as for promotions.
+- Fix: a server 5 or more candidates short got no trials at all when the batch's network and account spread refused every `reserve` row. It now gets the single `trial_start` every `trial_every`, as a server fewer than 5 short does.
 
 ### Agent
 - When one address is deleted on the server, the agent logs it once at WARN, for example `IPv6 address 2001:db8::1 was deleted from monitor ...; IPv6 monitoring stopped; run 'ntppool-agent setup' to register it again`, and stops `GetServers`, `GetConfig` and result submissions for that address. The other address carries on. When `ntppool-agent setup` makes the address active again, the agent picks it up without a restart.

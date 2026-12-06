@@ -174,10 +174,11 @@ func eligibleForTrial(em evaluatedMonitor) bool {
 //     (counted after rules 1-3) gets a batch of reserve rows as candidates
 //     (pickBatch): a third at random, the rest nearby, and spread over
 //     networks and accounts. The batch isn't held back by trial_every.
-//     Otherwise, when no trial started within trial_every, one random
-//     reserve row becomes a candidate. Never a row of a silent monitor,
-//     nor of a monitor whose candidate row moved to reserve within
-//     trial_every.
+//     Otherwise, or when the spread caps refuse every eligible row, one
+//     random reserve row becomes a candidate when no trial started within
+//     trial_every; it isn't held to the caps. Never a row of a silent
+//     monitor, nor of a monitor whose candidate row moved to reserve
+//     within trial_every.
 //
 // Rules 1-3 share maxReserveMovesPerReview. A batch is a change group of
 // its own.
@@ -263,20 +264,25 @@ func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusC
 	}
 
 	// Rule 4
+	start := func(em evaluatedMonitor, reason string) {
+		changes = append(changes, statusChange{
+			monitorID:  em.monitor.ID,
+			fromStatus: ntpdb.ServerScoresStatusReserve,
+			toStatus:   ntpdb.ServerScoresStatusCandidate,
+			reason:     reason,
+		})
+	}
+	batched := false
 	if short := in.target - len(remaining); short >= backfillMinShort {
 		caps := newSpreadCaps(slices.Concat(in.live, in.demoted, held), in.accountLimits)
 		batch := pickBatch(short, eligible, caps, in.nearness, pick)
 		var kinds [pickOther + 1]int
 		for _, p := range batch.picks {
 			kinds[p.kind]++
-			changes = append(changes, statusChange{
-				monitorID:  p.em.monitor.ID,
-				fromStatus: ntpdb.ServerScoresStatusReserve,
-				toStatus:   ntpdb.ServerScoresStatusCandidate,
-				reason:     p.kind.reason(),
-			})
+			start(p.em, p.kind.reason())
 		}
-		if len(batch.picks) > 0 {
+		batched = len(batch.picks) > 0
+		if batched {
 			sl.log.InfoContext(ctx, "trial rule: backfill",
 				slog.Int64("server_id", in.serverID),
 				slog.Int("target", in.target),
@@ -290,14 +296,11 @@ func (sl *Selector) applyTrialRule(ctx context.Context, in trialInput) []statusC
 				slog.Int("skipped_network", batch.skippedNetwork),
 				slog.Int("skipped_account", batch.skippedAccount))
 		}
-	} else if !in.trialStartedRecently && len(eligible) > 0 {
-		em := eligible[pick(len(eligible))]
-		changes = append(changes, statusChange{
-			monitorID:  em.monitor.ID,
-			fromStatus: ntpdb.ServerScoresStatusReserve,
-			toStatus:   ntpdb.ServerScoresStatusCandidate,
-			reason:     reasonTrialStart,
-		})
+	}
+	// The single start, also when the spread caps refused every eligible
+	// row for the batch: it isn't held to the caps
+	if !batched && !in.trialStartedRecently && len(eligible) > 0 {
+		start(eligible[pick(len(eligible))], reasonTrialStart)
 	}
 
 	if len(changes) > 0 {
