@@ -188,20 +188,15 @@ func (sl *Selector) checkNetworkDiversityConstraint(
 	return nil
 }
 
-// checkAccountConstraints verifies account-based constraints
+// checkAccountConstraints checks the per-server limits of the monitor's
+// account for a move to targetState. The same-account check against the
+// server is in checkNonAccountConstraints, which checkConstraints runs
+// first.
 func (sl *Selector) checkAccountConstraints(
 	monitor *monitorCandidate,
-	server *serverInfo,
 	accountLimits map[int64]*accountLimit,
 	targetState ntpdb.ServerScoresStatus, // What state are we trying to move to?
 ) error {
-	// Check same account constraint
-	if monitor.AccountID != nil && server.AccountID != nil {
-		if *monitor.AccountID == *server.AccountID {
-			return fmt.Errorf("monitor from same account as server")
-		}
-	}
-
 	// Check account limits (per server, per state)
 	if monitor.AccountID != nil {
 		limit, exists := accountLimits[*monitor.AccountID]
@@ -290,12 +285,15 @@ func (sl *Selector) checkConstraints(
 	}
 
 	// Check account constraints
-	if err := sl.checkAccountConstraints(monitor, server, accountLimits, targetState); err != nil {
-		// Determine specific violation type
-		violationType := violationAccount // No limit loaded for the account
+	if err := sl.checkAccountConstraints(monitor, accountLimits, targetState); err != nil {
+		// A limit violation, or no limit loaded for the account. A review
+		// loads a limit for every account on the server
+		// (buildAccountLimitsFromMonitors), so only a caller that passes
+		// incomplete limits gets the second; it is reported as
+		// violationAccount, a hard violation.
+		violationType := violationAccount
 		if monitor.AccountID != nil {
 			if _, exists := accountLimits[*monitor.AccountID]; exists {
-				// If we have limit info and still failed, it's a limit violation
 				violationType = violationLimit
 			}
 		}
