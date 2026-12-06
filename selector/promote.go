@@ -299,6 +299,12 @@ func (sl *Selector) attemptPerformanceReplacement(
 				kind = promotionHealth
 			}
 
+			// The replacer's check sees the target leaving, in the planned
+			// rows as in the account limits, so a replacer in the target's
+			// diversity network isn't blocked by the row it replaces. Undone
+			// below if the replacer is refused.
+			selCtx.planned.setStatus(targetMonitor.monitor.ID, step.from)
+
 			// Now test if the replacer can be promoted with the updated limits
 			replacerReq := promotionRequest{
 				monitor:       &replacerMonitor.monitor,
@@ -327,8 +333,7 @@ func (sl *Selector) attemptPerformanceReplacement(
 					reason:     step.swapPromoteReason,
 				})
 
-				// Update working limits and statuses for future iterations
-				selCtx.planned.setStatus(targetMonitor.monitor.ID, step.from)
+				// Update working limits for future iterations
 				sl.updateAccountLimitsForPromotion(workingAccountLimits, &targetMonitor.monitor, step.to, step.from)
 				sl.updateAccountLimitsForPromotion(workingAccountLimits, &replacerMonitor.monitor, step.from, step.to)
 
@@ -346,6 +351,8 @@ func (sl *Selector) attemptPerformanceReplacement(
 
 				break // Move to next target monitor
 			} else {
+				selCtx.planned.setStatus(targetMonitor.monitor.ID, step.to)
+
 				// A budget refusal repeats on every review until the
 				// window passes, and the loop tries every pair, so it
 				// logs at debug
