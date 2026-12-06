@@ -523,6 +523,80 @@ func (x *SubmitResultsResponse) GetOk() bool {
 	return false
 }
 
+// MonitorDeleted is a Connect error detail on a not_found error. It says
+// the monitor address in the request was deleted on the server.
+type MonitorDeleted struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// tls_name is the monitor name the lookup used (from the client
+	// certificate).
+	TlsName   string                 `protobuf:"bytes,1,opt,name=tls_name,json=tlsName,proto3" json:"tls_name,omitempty"`
+	IpBytes   []byte                 `protobuf:"bytes,2,opt,name=ip_bytes,json=ipBytes,proto3" json:"ip_bytes,omitempty"`
+	DeletedOn *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=deleted_on,json=deletedOn,proto3" json:"deleted_on,omitempty"`
+	// monitor_remains is true when the monitor still has an address that
+	// isn't deleted.
+	MonitorRemains bool `protobuf:"varint,4,opt,name=monitor_remains,json=monitorRemains,proto3" json:"monitor_remains,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MonitorDeleted) Reset() {
+	*x = MonitorDeleted{}
+	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MonitorDeleted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MonitorDeleted) ProtoMessage() {}
+
+func (x *MonitorDeleted) ProtoReflect() protoreflect.Message {
+	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MonitorDeleted.ProtoReflect.Descriptor instead.
+func (*MonitorDeleted) Descriptor() ([]byte, []int) {
+	return file_monitor_v2_monitor_manager_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *MonitorDeleted) GetTlsName() string {
+	if x != nil {
+		return x.TlsName
+	}
+	return ""
+}
+
+func (x *MonitorDeleted) GetIpBytes() []byte {
+	if x != nil {
+		return x.IpBytes
+	}
+	return nil
+}
+
+func (x *MonitorDeleted) GetDeletedOn() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DeletedOn
+	}
+	return nil
+}
+
+func (x *MonitorDeleted) GetMonitorRemains() bool {
+	if x != nil {
+		return x.MonitorRemains
+	}
+	return false
+}
+
 type NTPPacket struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	SourceIpBytes      []byte                 `protobuf:"bytes,1,opt,name=source_ip_bytes,json=sourceIpBytes,proto3" json:"source_ip_bytes,omitempty"`
@@ -536,7 +610,7 @@ type NTPPacket struct {
 
 func (x *NTPPacket) Reset() {
 	*x = NTPPacket{}
-	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[8]
+	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -548,7 +622,7 @@ func (x *NTPPacket) String() string {
 func (*NTPPacket) ProtoMessage() {}
 
 func (x *NTPPacket) ProtoReflect() protoreflect.Message {
-	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[8]
+	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -561,7 +635,7 @@ func (x *NTPPacket) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NTPPacket.ProtoReflect.Descriptor instead.
 func (*NTPPacket) Descriptor() ([]byte, []int) {
-	return file_monitor_v2_monitor_manager_proto_rawDescGZIP(), []int{8}
+	return file_monitor_v2_monitor_manager_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *NTPPacket) GetSourceIpBytes() []byte {
@@ -617,7 +691,7 @@ type ServerStatus struct {
 
 func (x *ServerStatus) Reset() {
 	*x = ServerStatus{}
-	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[9]
+	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -629,7 +703,7 @@ func (x *ServerStatus) String() string {
 func (*ServerStatus) ProtoMessage() {}
 
 func (x *ServerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[9]
+	mi := &file_monitor_v2_monitor_manager_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -642,7 +716,7 @@ func (x *ServerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerStatus.ProtoReflect.Descriptor instead.
 func (*ServerStatus) Descriptor() ([]byte, []int) {
-	return file_monitor_v2_monitor_manager_proto_rawDescGZIP(), []int{9}
+	return file_monitor_v2_monitor_manager_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ServerStatus) GetTestId() []byte {
@@ -758,7 +832,13 @@ const file_monitor_v2_monitor_manager_proto_rawDesc = "" +
 	"\x04list\x18\x03 \x03(\v2\x18.monitor.v2.ServerStatusR\x04list\x12\x19\n" +
 	"\bbatch_id\x18\x04 \x01(\fR\abatchId\"'\n" +
 	"\x15SubmitResultsResponse\x12\x0e\n" +
-	"\x02ok\x18\x01 \x01(\bR\x02ok\"\xd1\x01\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\"\xaa\x01\n" +
+	"\x0eMonitorDeleted\x12\x19\n" +
+	"\btls_name\x18\x01 \x01(\tR\atlsName\x12\x19\n" +
+	"\bip_bytes\x18\x02 \x01(\fR\aipBytes\x129\n" +
+	"\n" +
+	"deleted_on\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedOn\x12'\n" +
+	"\x0fmonitor_remains\x18\x04 \x01(\bR\x0emonitorRemains\"\xd1\x01\n" +
 	"\tNTPPacket\x12&\n" +
 	"\x0fsource_ip_bytes\x18\x01 \x01(\fR\rsourceIpBytes\x120\n" +
 	"\x14destination_ip_bytes\x18\x02 \x01(\fR\x12destinationIpBytes\x12*\n" +
@@ -799,7 +879,7 @@ func file_monitor_v2_monitor_manager_proto_rawDescGZIP() []byte {
 	return file_monitor_v2_monitor_manager_proto_rawDescData
 }
 
-var file_monitor_v2_monitor_manager_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_monitor_v2_monitor_manager_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_monitor_v2_monitor_manager_proto_goTypes = []any{
 	(*GetConfigRequest)(nil),      // 0: monitor.v2.GetConfigRequest
 	(*GetServersRequest)(nil),     // 1: monitor.v2.GetServersRequest
@@ -809,32 +889,34 @@ var file_monitor_v2_monitor_manager_proto_goTypes = []any{
 	(*GetServersResponse)(nil),    // 5: monitor.v2.GetServersResponse
 	(*SubmitResultsRequest)(nil),  // 6: monitor.v2.SubmitResultsRequest
 	(*SubmitResultsResponse)(nil), // 7: monitor.v2.SubmitResultsResponse
-	(*NTPPacket)(nil),             // 8: monitor.v2.NTPPacket
-	(*ServerStatus)(nil),          // 9: monitor.v2.ServerStatus
-	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 11: google.protobuf.Duration
+	(*MonitorDeleted)(nil),        // 8: monitor.v2.MonitorDeleted
+	(*NTPPacket)(nil),             // 9: monitor.v2.NTPPacket
+	(*ServerStatus)(nil),          // 10: monitor.v2.ServerStatus
+	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 12: google.protobuf.Duration
 }
 var file_monitor_v2_monitor_manager_proto_depIdxs = []int32{
 	3,  // 0: monitor.v2.GetConfigResponse.mqtt_config:type_name -> monitor.v2.MQTTConfig
 	2,  // 1: monitor.v2.GetServersResponse.config:type_name -> monitor.v2.GetConfigResponse
 	4,  // 2: monitor.v2.GetServersResponse.servers:type_name -> monitor.v2.Server
-	9,  // 3: monitor.v2.SubmitResultsRequest.list:type_name -> monitor.v2.ServerStatus
-	10, // 4: monitor.v2.NTPPacket.t1:type_name -> google.protobuf.Timestamp
-	10, // 5: monitor.v2.NTPPacket.t4:type_name -> google.protobuf.Timestamp
-	10, // 6: monitor.v2.ServerStatus.ts:type_name -> google.protobuf.Timestamp
-	11, // 7: monitor.v2.ServerStatus.offset:type_name -> google.protobuf.Duration
-	11, // 8: monitor.v2.ServerStatus.rtt:type_name -> google.protobuf.Duration
-	0,  // 9: monitor.v2.MonitorService.GetConfig:input_type -> monitor.v2.GetConfigRequest
-	1,  // 10: monitor.v2.MonitorService.GetServers:input_type -> monitor.v2.GetServersRequest
-	6,  // 11: monitor.v2.MonitorService.SubmitResults:input_type -> monitor.v2.SubmitResultsRequest
-	2,  // 12: monitor.v2.MonitorService.GetConfig:output_type -> monitor.v2.GetConfigResponse
-	5,  // 13: monitor.v2.MonitorService.GetServers:output_type -> monitor.v2.GetServersResponse
-	7,  // 14: monitor.v2.MonitorService.SubmitResults:output_type -> monitor.v2.SubmitResultsResponse
-	12, // [12:15] is the sub-list for method output_type
-	9,  // [9:12] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	10, // 3: monitor.v2.SubmitResultsRequest.list:type_name -> monitor.v2.ServerStatus
+	11, // 4: monitor.v2.MonitorDeleted.deleted_on:type_name -> google.protobuf.Timestamp
+	11, // 5: monitor.v2.NTPPacket.t1:type_name -> google.protobuf.Timestamp
+	11, // 6: monitor.v2.NTPPacket.t4:type_name -> google.protobuf.Timestamp
+	11, // 7: monitor.v2.ServerStatus.ts:type_name -> google.protobuf.Timestamp
+	12, // 8: monitor.v2.ServerStatus.offset:type_name -> google.protobuf.Duration
+	12, // 9: monitor.v2.ServerStatus.rtt:type_name -> google.protobuf.Duration
+	0,  // 10: monitor.v2.MonitorService.GetConfig:input_type -> monitor.v2.GetConfigRequest
+	1,  // 11: monitor.v2.MonitorService.GetServers:input_type -> monitor.v2.GetServersRequest
+	6,  // 12: monitor.v2.MonitorService.SubmitResults:input_type -> monitor.v2.SubmitResultsRequest
+	2,  // 13: monitor.v2.MonitorService.GetConfig:output_type -> monitor.v2.GetConfigResponse
+	5,  // 14: monitor.v2.MonitorService.GetServers:output_type -> monitor.v2.GetServersResponse
+	7,  // 15: monitor.v2.MonitorService.SubmitResults:output_type -> monitor.v2.SubmitResultsResponse
+	13, // [13:16] is the sub-list for method output_type
+	10, // [10:13] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_monitor_v2_monitor_manager_proto_init() }
@@ -848,7 +930,7 @@ func file_monitor_v2_monitor_manager_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_monitor_v2_monitor_manager_proto_rawDesc), len(file_monitor_v2_monitor_manager_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

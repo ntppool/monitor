@@ -2,12 +2,14 @@ package config
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 	"go.ntppool.org/common/logger"
 	commonMetrics "go.ntppool.org/common/metrics"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -38,6 +40,26 @@ func (ac *appConfig) Manager(ctx context.Context) error {
 			// Continue anyway - metrics are not critical
 		}
 	}
+
+	statusGauge, err := meter.Int64ObservableGauge("monitor.status",
+		metric.WithDescription("Monitor status per IP family (1 for the current status)"))
+	if err != nil {
+		log.ErrorContext(ctx, "failed to create monitor status gauge", "err", err)
+	} else {
+		_, err = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+			for ipVersion, status := range ac.statusByFamily() {
+				o.ObserveInt64(statusGauge, 1, metric.WithAttributes(
+					attribute.String("ip_version", ipVersion),
+					attribute.String("status", status),
+				))
+			}
+			return nil
+		}, statusGauge)
+		if err != nil {
+			log.ErrorContext(ctx, "failed to register monitor status callback", "err", err)
+		}
+	}
+
 	// Create file watcher for state.json
 	stateFilePath := ac.stateFilePrefix(stateFile)
 	stateDir, stateFileName := filepath.Dir(stateFilePath), filepath.Base(stateFilePath)
@@ -158,14 +180,21 @@ func (ac *appConfig) Manager(ctx context.Context) error {
 				err := ac.load(ctx)
 
 				if err != nil {
-					log.WarnContext(ctx, "failed to reload AppConfig", "err", err)
+					if errors.Is(err, ErrAuthorization) {
+						// loadAPIAppConfig already logged the advice
+						log.DebugContext(ctx, "API key not accepted during reload", "err", err)
+					} else {
+						log.WarnContext(ctx, "failed to reload AppConfig", "err", err)
+					}
 					nextCheck = errorRetryInterval
 				} else {
 					log.DebugContext(ctx, "AppConfig reloaded successfully")
 					nextCheck = defaultReloadInterval
 
 					// Refresh JWT token if needed
-					if ac.jwtTokenNeedsRefresh() {
+					if _, deleted := ac.MonitorDeleted(); deleted {
+						log.DebugContext(ctx, "monitor deleted, not refreshing JWT token")
+					} else if ac.jwtTokenNeedsRefresh() {
 						log.DebugContext(ctx, "JWT token needs refresh, refreshing")
 						_, jwtErr := ac.refreshJWTToken(ctx)
 						if jwtErr != nil {

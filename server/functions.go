@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -9,15 +10,18 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.opentelemetry.io/otel/attribute"
 	otrace "go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"go.ntppool.org/common/database"
 	"go.ntppool.org/common/logger"
 	"go.ntppool.org/common/ulid"
 	"go.ntppool.org/monitor/client/config/checkconfig"
+	apiv2 "go.ntppool.org/monitor/gen/monitor/v2"
 	"go.ntppool.org/monitor/ntpdb"
 	sctx "go.ntppool.org/monitor/server/context"
 	"go.ntppool.org/monitor/server/jwt"
@@ -35,13 +39,62 @@ func (srv *Server) getMonitor(ctx context.Context, monIP string) (*ntpdb.Monitor
 		Ip:      pgtype.Text{String: monIP, Valid: true},
 	})
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			err = connect.NewError(connect.CodeNotFound, "no such monitor")
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, srv.noCurrentMonitor(ctx, cn, monIP)
 		}
 		return nil, nil, err
 	}
 
 	return &row.Monitor, &row.Account, nil
+}
+
+// noCurrentMonitor builds the not_found error for a lookup that found no
+// current row. When the address was deleted, the error carries a
+// MonitorDeleted detail so the agent can tell that from a plain miss.
+// The empty address of a v3 lookup never gets one.
+func (srv *Server) noCurrentMonitor(ctx context.Context, cn, monIP string) error {
+	noMonitor := connect.NewError(connect.CodeNotFound, "no such monitor")
+	if monIP == "" {
+		return noMonitor
+	}
+
+	del, err := srv.db.GetDeletedMonitorTLSNameIP(ctx, ntpdb.GetDeletedMonitorTLSNameIPParams{
+		TlsName: pgtype.Text{String: cn, Valid: true},
+		Ip:      pgtype.Text{String: monIP, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return noMonitor
+	}
+	if err != nil {
+		return fmt.Errorf("deleted monitor lookup: %w", err)
+	}
+
+	ipBytes, err := netip.ParseAddr(monIP)
+	if err != nil {
+		return fmt.Errorf("deleted monitor address %q: %w", monIP, err)
+	}
+
+	msg := &apiv2.MonitorDeleted{
+		TlsName:        cn,
+		IpBytes:        ipBytes.AsSlice(),
+		MonitorRemains: del.MonitorRemains,
+	}
+	if del.DeletedOn.Valid {
+		msg.DeletedOn = timestamppb.New(del.DeletedOn.Time)
+	}
+	detail, err := connectproto.NewErrorDetail(msg)
+	if err != nil {
+		return fmt.Errorf("deleted monitor detail: %w", err)
+	}
+
+	logger.FromContext(ctx).InfoContext(ctx, "monitor address deleted",
+		"tls_name", cn,
+		"ip", monIP,
+		"deleted_on", del.DeletedOn.Time,
+		"monitor_remains", del.MonitorRemains,
+	)
+
+	return connect.NewError(connect.CodeNotFound, "monitor address deleted").WithDetail(detail)
 }
 
 func (srv *Server) getMonitorConfig(ctx context.Context, monitor *ntpdb.Monitor) (*ntpdb.MonitorConfig, error) {

@@ -17,6 +17,24 @@ WHERE monitors.tls_name = $1
   AND monitors.deleted_on is null
 LIMIT 1;
 
+-- name: GetDeletedMonitorTLSNameIP :one
+-- The most recently deleted row with this TLS name and address, and whether
+-- the TLS name still has a current row (the api's "remains" test).
+SELECT
+  monitors.deleted_on,
+  EXISTS (
+    SELECT 1 FROM monitors cur
+    WHERE cur.tls_name = monitors.tls_name
+      AND cur.is_current = true
+      AND cur.deleted_on IS NULL
+  ) AS monitor_remains
+FROM monitors
+WHERE monitors.tls_name = $1
+  AND monitors.ip = sqlc.arg('ip')
+  AND monitors.deleted_on IS NOT NULL
+ORDER BY monitors.deleted_on DESC
+LIMIT 1;
+
 -- name: GetServer :one
 SELECT * FROM servers WHERE id = $1;
 

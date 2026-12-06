@@ -59,7 +59,11 @@ func (srv *Server) SubmitResults(ctx context.Context, in SubmitResultsParam, mon
 
 	monitor, account, err := srv.getMonitor(ctx, monIP)
 	if err != nil {
-		log.Error("get monitor error", "err", err)
+		// a missing or deleted monitor is the caller's problem, and
+		// getMonitor logs the deleted case
+		if connect.CodeOf(err) != connect.CodeNotFound {
+			log.Error("get monitor error", "err", err)
+		}
 		return false, err
 	}
 

@@ -22,6 +22,7 @@ Use the **Mimir (ntpmonitor)** data source in Grafana.
 | OTLP instrument | Type | Unit | Instrument labels | Meaning |
 | --- | --- | --- | --- | --- |
 | `monitor.local_check_paused` | Gauge | 0 or 1 | `ip_version` (`v4`, `v6`) | Whether the local clock check is blocking polling for this family. |
+| `monitor.status` | Gauge | 1 | `ip_version` (`v4`, `v6`), `status` (`pending`, `testing`, `active`, `paused`, `deleted`) | Current status of each IP family that has an address, reported as 1. Both families report `deleted` after the whole monitor was deleted. Sent over OTLP with the client certificate, so after a whole-monitor deletion it stops when the certificate expires (5-day TTL). |
 | `monitor.local_check_up` | Gauge | 0 or 1 | `host`, `ip_version` (`v4`, `v6`) | Latest local NTP check for each tested reference host (1 passed, 0 failed). |
 | `monitor.local_check_time` | Gauge | Unix seconds | `host`, `ip_version` (`v4`, `v6`) | Time of the latest check for each tested reference host. |
 | `monitor.get_servers_poll_interval` | Histogram | Seconds | `ip_version` (`v4`, `v6`), `previous_outcome` (`empty`, `work`, `error`) | Time between consecutive `GetServers` starts, labeled by the earlier attempt's outcome. The first poll at startup or after a pause has no interval sample. |

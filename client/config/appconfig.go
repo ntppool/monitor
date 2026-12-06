@@ -73,6 +73,16 @@ type AppConfig interface {
 
 	// Hot reloading from disk and API
 	load(ctx context.Context) error
+	Reload(ctx context.Context) error
+
+	// Deletion state. MonitorDeleted is true only for a marker set under
+	// the current API key.
+	MonitorDeleted() (MonitorDeletedMarker, bool)
+	AddressDeleted(is4 bool) bool
+	MarkMonitorDeleted(ctx context.Context, tlsName string) error
+
+	// WaitFor returns true once cond holds and false when ctx ends.
+	WaitFor(ctx context.Context, cond func() bool) bool
 
 	// AppConfig manager for hot reloading
 	Manager(ctx context.Context) error
@@ -105,6 +115,9 @@ type appConfig struct {
 		IPv4         IPConfig
 		IPv6         IPConfig
 		OtlpLogLevel string // Cached from last gRPC config
+
+		// MonitorDeleted has no omitempty: null in state.json clears it on load.
+		MonitorDeleted *MonitorDeletedMarker
 	}
 	DataSha string
 
@@ -182,6 +195,10 @@ func (ac *appConfig) WaitUntilLive(ctx context.Context) error {
 	ctx, span := tracing.Start(ctx, "monitor.WaitUntilLive")
 	defer span.End()
 
+	if _, deleted := ac.MonitorDeleted(); deleted {
+		return ErrMonitorDeleted
+	}
+
 	err := ac.WaitUntilConfigured(ctx)
 	if err != nil {
 		return err
@@ -241,6 +258,10 @@ func (ac *appConfig) WaitUntilLive(ctx context.Context) error {
 				log.InfoContext(ctx, "load failed", "err", err)
 				return err
 			}
+		}
+
+		if _, deleted := ac.MonitorDeleted(); deleted {
+			return ErrMonitorDeleted
 		}
 
 		// Check if any IP is live now
@@ -386,6 +407,11 @@ func (ac *appConfig) WaitUntilConfigured(ctx context.Context) error {
 		return err
 	}
 
+	// A deleted monitor gets no JWT token
+	if _, deleted := ac.MonitorDeleted(); deleted {
+		return ErrMonitorDeleted
+	}
+
 	// Finally wait for JWT token
 	return ac.waitForJWTToken(ctx)
 }
@@ -394,6 +420,10 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 	ctx, span := tracing.Start(ctx, "monitor.WaitUntilCertificatesLoaded")
 	defer span.End()
 	log := logger.FromContext(ctx)
+
+	if _, deleted := ac.MonitorDeleted(); deleted {
+		return ErrMonitorDeleted
+	}
 
 	// Check if we already have valid certificates
 	if ac.HaveCertificate() {
@@ -410,6 +440,10 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 	log.InfoContext(ctx, "waiting for certificates to be loaded")
 
 	for {
+		if _, deleted := ac.MonitorDeleted(); deleted {
+			return ErrMonitorDeleted
+		}
+
 		// Try to load certificates from API if we don't have them
 		err := ac.load(ctx)
 		if err != nil {
@@ -521,7 +555,7 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	}()
 	traceID := resp.Header.Get("Traceid")
 	if resp.StatusCode == http.StatusUnauthorized {
-		log.WarnContext(ctx, "API authorization failed", "trace", traceID)
+		log.WarnContext(ctx, "API key not accepted; if the monitor was deleted, run 'ntppool-agent setup' to register again", "trace", traceID)
 		// Clear JWT token on authorization error as it might be invalid
 		ac.clearJWTToken()
 		return false, ErrAuthorization
@@ -537,11 +571,18 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	}
 
 	// spew.Dump(monStatus)
+	certSaved := false
 	if len(monStatus.TLS.Cert) > 0 {
 		err = ac.SaveCertificates(ctx, []byte(monStatus.TLS.Cert), []byte(monStatus.TLS.Key))
 		if err != nil {
 			return false, fmt.Errorf("error saving certificates: %w", err)
 		}
+		// use the new certificate now, not at the next reload
+		err = ac.LoadCertificates(ctx)
+		if err != nil {
+			return false, fmt.Errorf("error loading saved certificates: %w", err)
+		}
+		certSaved = true
 	}
 
 	// Build new data configuration before acquiring lock
@@ -590,12 +631,23 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	newName = monStatus.Name
 	newTLSName = monStatus.TLSName
 
+	// The monitor counts as deleted when it has addresses and all of them
+	// are deleted.
+	haveAddress := newIPv4.IP != nil || newIPv6.IP != nil
+	allDeleted := haveAddress &&
+		(newIPv4.IP == nil || newIPv4.IsDeleted()) &&
+		(newIPv6.IP == nil || newIPv6.IsDeleted())
+
 	// Update fields and check for changes under lock
 	ac.lock.Lock()
 	ac.Data.IPv4 = newIPv4
 	ac.Data.IPv6 = newIPv6
 	ac.Data.Name = newName
 	ac.Data.TLSName = newTLSName
+	markerSet := false
+	if allDeleted {
+		markerSet = ac.setMonitorDeletedLocked(newTLSName)
+	}
 
 	// Marshal while holding lock to ensure consistency
 	js, err := json.Marshal(ac.Data)
@@ -625,6 +677,15 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	}
 	ac.lock.Unlock()
 
+	var saveErr error
+	if markerSet {
+		log.InfoContext(ctx, "all addresses deleted, monitor marked deleted", "tls_name", newTLSName)
+		// Save before notifying: a watcher that reloads from disk must see the marker
+		if err := ac.save(); err != nil {
+			saveErr = fmt.Errorf("saving state after marking monitor deleted: %w", err)
+		}
+	}
+
 	// Log and notify outside the lock
 	if dataChanged {
 		fields := []any{
@@ -645,9 +706,11 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 		}
 		log.InfoContext(ctx, "config changed", fields...)
 		ac.notifyConfigChange()
+	} else if certSaved {
+		ac.notifyConfigChange()
 	}
 
-	return dataChanged, nil
+	return dataChanged, saveErr
 }
 
 func (ac *appConfig) Env() depenv.DeploymentEnvironment {
@@ -671,7 +734,12 @@ func (ac *appConfig) SetAPIKey(apiKey string) error {
 	ac.lock.Lock()
 	prevAPIKey := ac.API.APIKey
 	ac.API.APIKey = apiKey
+	ac.clearStaleMarkerLocked()
 	ac.lock.Unlock()
+
+	if err := ac.dropCertificateForNewKey(context.Background(), prevAPIKey, apiKey); err != nil {
+		return err
+	}
 
 	err := ac.save()
 	if err != nil {

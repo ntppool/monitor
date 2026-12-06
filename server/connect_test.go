@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectinprocess"
+	"connectrpc.com/connect/v2/connectproto"
 
 	apiv2 "go.ntppool.org/monitor/gen/monitor/v2"
 	apiv2connect "go.ntppool.org/monitor/gen/monitor/v2/monitorv2connect"
@@ -55,6 +56,46 @@ func TestConnectError(t *testing.T) {
 				t.Errorf("message = %q, want %q", cerr.Message(), tt.msg)
 			}
 		})
+	}
+}
+
+// A detail on a connect error reaches the client; the agent tells a deleted
+// monitor from a plain not_found by it.
+func TestConnectErrorKeepsDetail(t *testing.T) {
+	detail, err := connectproto.NewErrorDetail(&apiv2.MonitorDeleted{
+		TlsName:        "x.devel.mon.ntppool.dev",
+		MonitorRemains: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlerErr := connect.NewError(connect.CodeNotFound, "monitor address deleted").WithDetail(detail)
+
+	srv := connect.NewServer()
+	apiv2connect.RegisterMonitorServiceHandler(srv, &errorHandler{err: handlerErr})
+	client := apiv2connect.NewMonitorServiceClient(connect.NewClient(connectinprocess.New(srv)))
+
+	_, err = client.GetConfig(t.Context(), &apiv2.GetConfigRequest{MonId: "192.0.2.1"})
+	cerr, ok := errors.AsType[*connect.Error](err)
+	if !ok {
+		t.Fatalf("got %v, want a connect error", err)
+	}
+	if cerr.Code() != connect.CodeNotFound {
+		t.Errorf("code = %v, want %v", cerr.Code(), connect.CodeNotFound)
+	}
+	if len(cerr.Details()) != 1 {
+		t.Fatalf("got %d details, want 1", len(cerr.Details()))
+	}
+	msg, err := connectproto.UnmarshalErrorDetail(cerr.Details()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := msg.(*apiv2.MonitorDeleted)
+	if !ok {
+		t.Fatalf("detail is %T, want *MonitorDeleted", msg)
+	}
+	if got.TlsName != "x.devel.mon.ntppool.dev" || !got.MonitorRemains {
+		t.Errorf("detail = %v", got)
 	}
 }
 

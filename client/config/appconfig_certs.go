@@ -2,6 +2,10 @@ package config
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
 	"time"
 
 	"go.ntppool.org/common/logger"
@@ -34,6 +38,12 @@ func (ac *appConfig) checkCertificateValidity(ctx context.Context) (bool, time.D
 		return false, 0, err
 	}
 
+	if name, ok := ac.certificateOtherName(); ok {
+		log.InfoContext(ctx, "certificate is for another monitor name",
+			"cert_name", name, "tls_name", ac.TLSName())
+		return false, 0, nil
+	}
+
 	duration := notAfter.Sub(notBefore)
 	renewThresholdDuration := time.Duration(float64(duration) * certificateRenewalThreshold)
 	renewAfter := notAfter.Add(-renewThresholdDuration)
@@ -57,4 +67,58 @@ func (ac *appConfig) checkCertificateValidity(ctx context.Context) (bool, time.D
 // CheckCertificateValidity is the public wrapper for checkCertificateValidity
 func (ac *appConfig) CheckCertificateValidity(ctx context.Context) (bool, time.Duration, error) {
 	return ac.checkCertificateValidity(ctx)
+}
+
+// certificateOtherName reports the name of the loaded certificate when
+// TLSName is set and the certificate is for another name.
+func (ac *appConfig) certificateOtherName() (string, bool) {
+	ac.lock.RLock()
+	defer ac.lock.RUnlock()
+
+	tlsName := ac.Data.TLSName
+	if tlsName == "" || ac.tlsCert == nil || ac.tlsCert.Leaf == nil {
+		return "", false
+	}
+	leaf := ac.tlsCert.Leaf
+	if leaf.Subject.CommonName == tlsName || slices.Contains(leaf.DNSNames, tlsName) {
+		return "", false
+	}
+	return leaf.Subject.CommonName, true
+}
+
+// dropCertificate removes the certificate files, the loaded certificate and
+// the JWT token, so nothing from the previous registration is used again.
+func (ac *appConfig) dropCertificate(ctx context.Context) error {
+	log := logger.FromContext(ctx)
+
+	var firstErr error
+	for _, f := range []string{"cert.pem", "key.pem"} {
+		if err := os.Remove(ac.stateFilePrefix(f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.ErrorContext(ctx, "failed to remove certificate file", "file", f, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+
+	ac.lock.Lock()
+	ac.tlsCert = nil
+	ac.lock.Unlock()
+	ac.clearJWTToken()
+
+	return firstErr
+}
+
+// dropCertificateForNewKey drops the certificate when the API key changed
+// from a non-empty prevAPIKey. A different API key is a new registration,
+// possibly with a new TLS name: its certificate comes from the api, not
+// from the files of the previous one.
+func (ac *appConfig) dropCertificateForNewKey(ctx context.Context, prevAPIKey, apiKey string) error {
+	if prevAPIKey == "" || prevAPIKey == apiKey {
+		return nil
+	}
+	if err := ac.dropCertificate(ctx); err != nil {
+		return fmt.Errorf("dropping certificate for the previous API key: %w", err)
+	}
+	return nil
 }

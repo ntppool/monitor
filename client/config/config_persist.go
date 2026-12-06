@@ -116,6 +116,16 @@ func (ac *appConfig) load(ctx context.Context) error {
 		return err
 	}
 
+	// A marker set under another API key (new setup) no longer applies
+	ac.lock.Lock()
+	markerCleared := ac.clearStaleMarkerLocked()
+	apiKey := ac.API.APIKey
+	ac.lock.Unlock()
+
+	if err := ac.dropCertificateForNewKey(ctx, prevAPIKey, apiKey); err != nil {
+		return err
+	}
+
 	err = ac.LoadCertificates(ctx)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -128,22 +138,25 @@ func (ac *appConfig) load(ctx context.Context) error {
 	haveAPIKey := ac.API.APIKey != ""
 	currentAPIKey := ac.API.APIKey
 	currentHaveCert := ac.tlsCert != nil
+	_, monitorDeleted := ac.monitorDeletedLocked()
 	ac.lock.RUnlock()
 
 	// Check if API key or certificate status changed
-	configChanged := prevAPIKey != currentAPIKey || prevHaveCert != currentHaveCert
+	configChanged := prevAPIKey != currentAPIKey || prevHaveCert != currentHaveCert || markerCleared
 
 	// Notify if local changes were detected (API key or certificate changes)
 	// Do this before API calls so notifications happen even if API fails
 	if configChanged {
 		log.DebugContext(ctx, "local config changed",
 			"api_key_changed", prevAPIKey != currentAPIKey,
+			"marker_cleared", markerCleared,
 			"cert_changed", prevHaveCert != currentHaveCert)
 		ac.notifyConfigChange()
 	}
 
 	var apiDataChanged bool
-	if haveAPIKey {
+	// No calls with the key of a deleted monitor
+	if haveAPIKey && !monitorDeleted {
 		apiDataChanged, err = ac.LoadAPIAppConfig(ctx)
 		if err != nil {
 			return err

@@ -236,10 +236,11 @@ func TestPollHints(t *testing.T) {
 type serversHandler struct {
 	apiv2connect.UnimplementedMonitorServiceHandler
 	resp *apiv2.GetServersResponse
+	err  error
 }
 
 func (h *serversHandler) GetServers(context.Context, *apiv2.GetServersRequest) (*apiv2.GetServersResponse, error) {
-	return h.resp, nil
+	return h.resp, h.err
 }
 
 func TestDoMonitorBatchHints(t *testing.T) {

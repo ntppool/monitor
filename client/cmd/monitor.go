@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -64,7 +65,8 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	g, ctx := errgroup.WithContext(ctx)
 
 	// Start the config manager early so it can watch for file changes
-	// during WaitUntilLive
+	// during WaitUntilLive. It outlives the sessions, so it keeps watching
+	// state.json after the monitor was deleted.
 
 	if !cmd.SanityOnly && !cmd.Once {
 		g.Go(func() error {
@@ -72,6 +74,80 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 			return cli.Config.Manager(ctx)
 		})
 	}
+
+	// Tracing is set up once per process, by the first session that has its
+	// certificates, and shut down when Run returns.
+	tr := &sessionTracing{cli: cli, log: log}
+	defer tr.shutdown()
+
+	// --sanity-only runs no config manager, so it can't see a new
+	// registration either; it ends like --once.
+	once := cmd.Once || cmd.SanityOnly
+	err := runSessions(ctx, log, cli.Config, once, func(ctx context.Context) error {
+		err := cmd.runSession(ctx, log, cli, tr)
+		if once && errors.Is(err, config.ErrMonitorDeleted) {
+			logMonitorDeleted(ctx, log, cli.Config)
+		}
+		return err
+	})
+
+	// Run ends here; stop the config manager too.
+	stopMonitor()
+	if gerr := g.Wait(); err == nil && gerr != nil {
+		log.ErrorContext(ctx, "monitor error", "err", gerr)
+		err = gerr
+	}
+	return err
+}
+
+// sessionTracing starts tracing for the first session and shuts it down at
+// the end of Run.
+type sessionTracing struct {
+	cli        *ClientCmd
+	log        *slog.Logger
+	started    bool
+	shutdownFn tracing.TpShutdownFunc
+}
+
+func (t *sessionTracing) init(ctx context.Context) {
+	if t.started {
+		return
+	}
+	t.started = true
+
+	fn, err := InitTracing(ctx, t.cli.DeployEnv, t.cli.Config)
+	if err != nil {
+		t.log.WarnContext(ctx, "tracing initialization failed", "err", err)
+		return
+	}
+	t.shutdownFn = fn
+}
+
+func (t *sessionTracing) shutdown() {
+	if t.shutdownFn == nil {
+		return
+	}
+	if !t.cli.Config.HaveCertificate() {
+		// if we don't have a certificate, don't try
+		// to flush the buffered tracing data
+		return
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := t.shutdownFn(shutdownCtx); err != nil {
+		t.log.WarnContext(shutdownCtx, "failed to shutdown tracing", "err", err)
+	}
+}
+
+// runSession runs the API client, MQTT and the family loops until the
+// monitor is deleted, ctx ends or one of them fails. It returns
+// config.ErrMonitorDeleted when the monitor was deleted.
+func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *ClientCmd, tr *sessionTracing) error {
+	// tracing is set up on the outer ctx, so it outlives this session
+	outerCtx := ctx
+
+	ctx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
 
 	err := cli.Config.WaitUntilLive(ctx)
 	if err != nil {
@@ -91,27 +167,15 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	// This ensures we don't try to use the API without proper TLS authentication
 	log.DebugContext(ctx, "waiting for certificates to be loaded before API setup")
 	err = cli.Config.WaitUntilCertificatesLoaded(ctx)
+	if errors.Is(err, config.ErrMonitorDeleted) {
+		return fmt.Errorf("waiting for certificates: %w", err)
+	}
 	if err != nil {
 		log.WarnContext(ctx, "error waiting for certificates", "err", err)
 		// Continue anyway - the API client will handle certificate errors
 	}
 
-	tracingShutdown, err := InitTracing(ctx, cli.DeployEnv, cli.Config)
-	if err != nil {
-		log.WarnContext(ctx, "tracing initialization failed", "err", err)
-	} else {
-		defer func() {
-			if cli.Config.HaveCertificate() {
-				// if we don't have a certificate, don't try
-				// to flush the buffered tracing data
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				if err := tracingShutdown(shutdownCtx); err != nil {
-					log.WarnContext(ctx, "failed to shutdown tracing", "err", err)
-				}
-			}
-		}()
-	}
+	tr.init(outerCtx)
 
 	ctx, api, err := api.Client(ctx, cli.Config.TLSName(), cli.Config)
 	if err != nil {
@@ -126,70 +190,71 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 		log.Info("shutting down monitor", "name", cli.Config.TLSName())
 	}()
 
-	mqconfigger := checkconfig.NewConfigger(nil)
+	// The monitor was deleted: end the session, which stops MQTT and both
+	// families. Otherwise the session ends when they do.
+	err = runUntilDeleted(ctx, cli.Config, func(ctx context.Context) error {
+		g, ctx := errgroup.WithContext(ctx)
 
-	// Shared across v4/v6 monitor goroutines and the MQTT client: when MQTT
-	// reports session takeover, monitor loops pause so we don't submit
-	// results while another client holds our session.
-	takeoverState := mqttcm.NewTakeoverState()
+		mqconfigger := checkconfig.NewConfigger(nil)
 
-	for ix, ipc := range []config.IPConfig{cli.Config.IPv4(), cli.Config.IPv6()} {
-		is4 := ix == 0
-		if is4 && !cli.IPv4 {
-			log.DebugContext(ctx, "skipping IPv4 monitor")
-			continue
+		// Shared across v4/v6 monitor goroutines and the MQTT client: when MQTT
+		// reports session takeover, monitor loops pause so we don't submit
+		// results while another client holds our session.
+		takeoverState := mqttcm.NewTakeoverState()
+
+		for ix, ipc := range []config.IPConfig{cli.Config.IPv4(), cli.Config.IPv6()} {
+			is4 := ix == 0
+			if is4 && !cli.IPv4 {
+				log.DebugContext(ctx, "skipping IPv4 monitor")
+				continue
+			}
+			if !is4 && !cli.IPv6 {
+				log.DebugContext(ctx, "skipping IPv6 monitor")
+				continue
+			}
+			ipVersion := metrics.IPVersion(is4)
+
+			g.Go(func() error {
+				// Create a new logger instance for this goroutine to avoid shared state
+				ipLog := log.With("ip_version", ipVersion)
+				ctx := logger.NewContext(ctx, ipLog)
+
+				if ipc.IP == nil {
+					ipLog.ErrorContext(ctx, "not configured")
+					return nil
+				}
+
+				return cmd.runFamily(ctx, ipLog, is4, cli.Config, func(ctx context.Context, ipc config.IPConfig) error {
+					err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState)
+					ipLog.DebugContext(ctx, "monitor done", "err", err)
+					return err
+				})
+			})
 		}
-		if !is4 && !cli.IPv6 {
-			log.DebugContext(ctx, "skipping IPv6 monitor")
-			continue
-		}
-		ipVersion := metrics.IPVersion(is4)
 
 		g.Go(func() error {
-			// Create a new logger instance for this goroutine to avoid shared state
-			ipLog := log.With("ip_version", ipVersion)
-			ctx := logger.NewContext(ctx, ipLog)
-
-			if ipc.IP == nil {
-				ipLog.ErrorContext(ctx, "not configured")
+			if cmd.SanityOnly || cmd.Once {
+				log.DebugContext(ctx, "skipping mqtt client for once/sanity-only")
 				return nil
 			}
-
-			ipc, _, ok := cmd.waitForProtocolActivation(ctx, is4, cli.Config, ipLog, func() {})
-			if !ok {
-				return nil
+			// wait for the config to be loaded
+			for mqconfigger.GetMQTTConfig() == nil {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(DefaultConfigWait):
+				}
 			}
-
-			err := cmd.runMonitor(ctx, ipc, api, mqconfigger, cli.Config, takeoverState)
-			ipLog.DebugContext(ctx, "monitor done", "err", err)
-			return err
+			log.InfoContext(ctx, "starting mqtt client", "name", cli.Config.TLSName())
+			return runMQTTClient(ctx, cli, mqconfigger, takeoverState)
 		})
-	}
 
-	g.Go(func() error {
-		if cmd.SanityOnly || cmd.Once {
-			log.DebugContext(ctx, "skipping mqtt client for once/sanity-only")
-			return nil
-		}
-		// wait for the config to be loaded
-		for mqconfigger.GetMQTTConfig() == nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(DefaultConfigWait):
-			}
-		}
-		log.InfoContext(ctx, "starting mqtt client", "name", cli.Config.TLSName())
-		return runMQTTClient(ctx, cli, mqconfigger, takeoverState)
+		return g.Wait()
 	})
-
-	err = g.Wait()
-	if err != nil {
-		log.Error("monitor error", "err", err)
-		return err
+	if err != nil && !errors.Is(err, config.ErrMonitorDeleted) {
+		log.ErrorContext(ctx, "monitor error", "err", err)
 	}
-
-	return nil
+	return err
 }
 
 func runMQTTClient(ctx context.Context, cli *ClientCmd, mqconfigger checkconfig.ConfigGetter, takeoverState *mqttcm.TakeoverState) error {
@@ -250,8 +315,15 @@ func runMQTTClient(ctx context.Context, cli *ClientCmd, mqconfigger checkconfig.
 	return nil
 }
 
-func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api apiv2connect.MonitorServiceClient, mqconfigger checkconfig.ConfigUpdater, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState) error {
+func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 bool, api apiv2connect.MonitorServiceClient, mqconfigger checkconfig.ConfigUpdater, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState) error {
 	log := logger.FromContext(ctx).With("monitor_ip", ipc.IP.String())
+
+	// famCtx ends with ctx, or with the cause config.ErrAddressDeleted when
+	// this family's address is deleted. Everything below runs on it.
+	famCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(context.Canceled)
+	ctx = famCtx
+	go watchAddressDeleted(famCtx, appConfig, is4, cancel)
 
 	log.InfoContext(ctx, "starting monitor")
 
@@ -271,13 +343,26 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 			wait := fetchInterval
 			configChangeWaiter := appConfig.WaitForConfigChange(ctx)
 
-			if firstRun {
-				log.InfoContext(ctx, "getting client configuration with BaseChecks for LocalOK", "errors", errors)
+			// nothing to fetch while the monitor or this address is
+			// deleted; the next config change ends the wait
+			_, monitorDeleted := appConfig.MonitorDeleted()
+			skip := monitorDeleted || appConfig.AddressDeleted(is4)
+
+			var cfgresp *apiv2.GetConfigResponse
+			var err error
+			if !skip {
+				if firstRun {
+					log.InfoContext(ctx, "getting client configuration with BaseChecks for LocalOK", "errors", errors)
+				}
+				cfgresp, err = fetchConfig(ctx, ipc, api)
 			}
 
-			cfgresp, err := fetchConfig(ctx, ipc, api)
-			if err != nil {
-				log.WarnContext(ctx, "fetching config", "err", err, "monitor_ip", ipc.IP.String())
+			switch {
+			case skip:
+			case err != nil:
+				if !handleDeletedSignal(ctx, log, is4, err, appConfig) {
+					log.WarnContext(ctx, "fetching config", "err", err, "monitor_ip", ipc.IP.String())
+				}
 				errors++
 				if firstRun {
 					wait = DefaultErrorRetryBase * time.Duration(errors)
@@ -287,7 +372,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 				} else {
 					wait = errorFetchInterval
 				}
-			} else {
+			default:
 				log.DebugContext(ctx, "client config", "cfg", cfgresp)
 				mqconfigger.SetConfigFromApi(cfgresp)
 				monconf.SetConfigFromApi(cfgresp)
@@ -339,6 +424,9 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 
 	initialConfig.Wait()
 
+	if addressDeleted(famCtx) {
+		return config.ErrAddressDeleted
+	}
 	if checkDone(ctx) {
 		// config loading was cancelled, so we don't have a config with BaseChecks
 		// yet which LocalOK and the monitoring loops need
@@ -359,7 +447,6 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		return fmt.Errorf("health check failed")
 	}
 
-	is4 := ipc.IP.Is4()
 	ipVersion := metrics.IPVersion(is4)
 	clearLocalCheckPause := func() {}
 
@@ -382,7 +469,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 			defer span.End()
 
 			result, err := cmd.doMonitorBatch(batchCtx, ipc, api, monconf, onPollStart)
-			if err != nil {
+			if err != nil && !handleDeletedSignal(batchCtx, log, is4, err, appConfig) {
 				span.RecordError(err)
 				span.SetStatus(codes.Error, err.Error())
 				log.ErrorContext(batchCtx, "batch processing", "err", err)
@@ -396,13 +483,17 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		loop.reportLocalCheckPause = func(paused bool) { metrics.SetLocalCheckPaused(ipVersion, paused) }
 	}
 
-	return loop.run(ctx)
+	err := loop.run(ctx)
+	if addressDeleted(famCtx) {
+		return config.ErrAddressDeleted
+	}
+	return err
 }
 
 // pollGates waits while the protocol is inactive or another client holds
 // our MQTT session. It reports whether it waited, and false for ok when
 // ctx ended.
-func (cmd *monitorCmd) pollGates(ctx context.Context, is4 bool, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, log *slog.Logger, onWait func()) (paused, ok bool) {
+func (cmd *monitorCmd) pollGates(ctx context.Context, is4 bool, appConfig agentState, takeoverState *mqttcm.TakeoverState, log *slog.Logger, onWait func()) (paused, ok bool) {
 	_, paused, ok = cmd.waitForProtocolActivation(ctx, is4, appConfig, log, onWait)
 	if !ok {
 		return paused, false
@@ -454,9 +545,13 @@ func fetchConfig(ctx context.Context, ipc config.IPConfig, api apiv2connect.Moni
 			// (nil, nil) and the caller would use it as a valid config.
 			err = fmt.Errorf("empty configuration response")
 		}
-		if strings.Contains(err.Error(), "tls: expired certificate") {
+		_, deleted := monitorDeletedDetail(err)
+		switch {
+		case deleted:
+			// the caller records the deletion and says so once
+		case strings.Contains(err.Error(), "tls: expired certificate"):
 			log.ErrorContext(ctx, "TLS certificate error - check server certificate validity", "err", err, "monitor_ip", ipc.IP.String())
-		} else {
+		default:
 			log.ErrorContext(ctx, "could not get config, http error", "err", err, "monitor_ip", ipc.IP.String())
 		}
 		return nil, err
@@ -500,7 +595,7 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 	}
 
 	if err != nil {
-		return result, fmt.Errorf("getting server list: %s", err)
+		return result, fmt.Errorf("getting server list: %w", err)
 	}
 
 	if serverlist.Config != nil {
@@ -626,7 +721,7 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 	}
 
 	if err != nil {
-		return result, fmt.Errorf("SubmitResults: %s", err)
+		return result, fmt.Errorf("SubmitResults: %w", err)
 	}
 	if !r.Ok {
 		return result, fmt.Errorf("SubmitResults not okay")
@@ -639,40 +734,30 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 // waitForProtocolActivation waits until the IPv4 or IPv6 protocol is
 // live and returns its current config. It reports whether it had to
 // wait, and false for ok when ctx ended.
-func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, is4 bool, appConfig config.AppConfig, log *slog.Logger, onWait func()) (ipc config.IPConfig, waited, ok bool) {
+func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, is4 bool, st agentState, log *slog.Logger, onWait func()) (ipc config.IPConfig, waited, ok bool) {
 	// Pick the family from is4, not from an IPConfig: a reloaded config
 	// can lack an IP.
-	current := func() config.IPConfig {
-		if is4 {
-			return appConfig.IPv4()
-		}
-		return appConfig.IPv6()
-	}
-
-	if ipc = current(); ipc.IsLive() {
+	if ipc = familyConfig(st, is4); ipc.IsLive() {
 		return ipc, false, true
 	}
 
 	onWait()
-	log.InfoContext(ctx, "protocol is inactive, waiting for activation")
-
-	// Wait for config changes instead of polling
-	for {
-		configChangeCtx := appConfig.WaitForConfigChange(ctx)
-		select {
-		case <-configChangeCtx.Done():
-			log.DebugContext(ctx, "config changed, checking protocol status")
-			if ipc = current(); ipc.IsLive() {
-				log.InfoContext(ctx, "protocol is now active")
-				return ipc, true, true
-			}
-			log.DebugContext(ctx, "protocol still inactive, continuing to wait")
-		case <-ctx.Done():
-			configChangeCtx.Cancel()
-			log.DebugContext(ctx, "context cancelled while waiting for activation")
-			return ipc, true, false
+	if !ipc.IsDeleted() {
+		// a deleted family was reported by the caller
+		status := string(ipc.Status)
+		if status == "" {
+			status = "none"
 		}
+		log.InfoContext(ctx, familyName(is4)+" status is "+status+", waiting for activation")
 	}
+
+	if !st.WaitFor(ctx, func() bool { return familyConfig(st, is4).IsLive() }) {
+		log.DebugContext(ctx, "context cancelled while waiting for activation")
+		return ipc, true, false
+	}
+	ipc = familyConfig(st, is4)
+	log.InfoContext(ctx, "protocol is now active")
+	return ipc, true, true
 }
 
 func checkDone(ctx context.Context) bool {
@@ -682,4 +767,10 @@ func checkDone(ctx context.Context) bool {
 	default:
 		return false
 	}
+}
+
+// addressDeleted reports whether a family context ended because its
+// address was deleted.
+func addressDeleted(famCtx context.Context) bool {
+	return errors.Is(context.Cause(famCtx), config.ErrAddressDeleted)
 }

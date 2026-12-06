@@ -23,6 +23,13 @@ import (
 // generateTestCertificate creates a test certificate and private key
 func generateTestCertificate(t *testing.T, notBefore, notAfter time.Time) ([]byte, []byte) {
 	t.Helper()
+	return generateTestCertificateForName(t, "", notBefore, notAfter)
+}
+
+// generateTestCertificateForName is generateTestCertificate with name as
+// the common name and the only DNS name; an empty name sets neither.
+func generateTestCertificateForName(t *testing.T, name string, notBefore, notAfter time.Time) ([]byte, []byte) {
+	t.Helper()
 
 	// Generate private key
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -44,6 +51,10 @@ func generateTestCertificate(t *testing.T, notBefore, notAfter time.Time) ([]byt
 		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses: nil,
+	}
+	if name != "" {
+		template.Subject.CommonName = name
+		template.DNSNames = []string{name}
 	}
 
 	// Generate certificate
@@ -633,4 +644,157 @@ func TestCertificateEdgeCases(t *testing.T) {
 		// Now should have certificate
 		assert.True(t, env.cfg.HaveCertificate())
 	})
+}
+
+func TestCertificateForOtherName(t *testing.T) {
+	tests := []struct {
+		name     string
+		tlsName  string
+		certName string
+		want     bool
+	}{
+		{"other name", "new.devel.mon.ntppool.dev", "old.devel.mon.ntppool.dev", false},
+		{"same name", "new.devel.mon.ntppool.dev", "new.devel.mon.ntppool.dev", true},
+		{"no TLS name yet", "", "old.devel.mon.ntppool.dev", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, cleanup := setupTestConfig(t)
+			defer cleanup()
+
+			ac := env.cfg.(*appConfig)
+			ac.lock.Lock()
+			ac.Data.TLSName = tt.tlsName
+			ac.lock.Unlock()
+
+			certPEM, keyPEM := generateTestCertificateForName(t, tt.certName,
+				time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour))
+			if err := ac.SaveCertificates(env.ctx, certPEM, keyPEM); err != nil {
+				t.Fatalf("SaveCertificates: %v", err)
+			}
+			if err := ac.LoadCertificates(env.ctx); err != nil {
+				t.Fatalf("LoadCertificates: %v", err)
+			}
+
+			valid, _, err := env.cfg.CheckCertificateValidity(env.ctx)
+			if err != nil {
+				t.Fatalf("CheckCertificateValidity: %v", err)
+			}
+			if valid != tt.want {
+				t.Errorf("valid = %v, want %v", valid, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewAPIKeyDropsCertificate(t *testing.T) {
+	setup := func(t *testing.T) (*testEnv, func(), string) {
+		env, cleanup := setupTestConfig(t)
+		if err := env.cfg.SetAPIKey("key-a"); err != nil {
+			t.Fatalf("SetAPIKey: %v", err)
+		}
+		certPEM, keyPEM := generateTestCertificateForName(t, "old.devel.mon.ntppool.dev",
+			time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour))
+		ac := env.cfg.(*appConfig)
+		if err := ac.SaveCertificates(env.ctx, certPEM, keyPEM); err != nil {
+			t.Fatalf("SaveCertificates: %v", err)
+		}
+		if err := ac.LoadCertificates(env.ctx); err != nil {
+			t.Fatalf("LoadCertificates: %v", err)
+		}
+		if !env.cfg.HaveCertificate() {
+			t.Fatalf("no certificate to start with")
+		}
+		return env, cleanup, filepath.Join(env.tmpDir, depenv.DeployDevel.String())
+	}
+
+	t.Run("SetAPIKey", func(t *testing.T) {
+		env, cleanup, stateDir := setup(t)
+		defer cleanup()
+
+		if err := env.cfg.SetAPIKey("key-b"); err != nil {
+			t.Fatalf("SetAPIKey: %v", err)
+		}
+		if env.cfg.HaveCertificate() {
+			t.Errorf("certificate kept after a new API key")
+		}
+		for _, f := range []string{"cert.pem", "key.pem"} {
+			if _, err := os.Stat(filepath.Join(stateDir, f)); !os.IsNotExist(err) {
+				t.Errorf("%s still there after a new API key (err %v)", f, err)
+			}
+		}
+	})
+
+	t.Run("Reload after setup in another process", func(t *testing.T) {
+		env, cleanup, _ := setup(t)
+		defer cleanup()
+
+		second := newSecondConfig(t, env)
+		if err := second.SetAPIKey("key-b"); err != nil {
+			t.Fatalf("SetAPIKey: %v", err)
+		}
+		if err := env.cfg.Reload(env.ctx); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+		if env.cfg.HaveCertificate() {
+			t.Errorf("certificate kept after the key changed on disk")
+		}
+	})
+}
+
+// TestNewAPIKeyGetsNewCertificate: a family stays active across a new setup
+// and gets a certificate for the TLS name on the same reload.
+func TestNewAPIKeyGetsNewCertificate(t *testing.T) {
+	env, cleanup := setupTestConfig(t)
+	defer cleanup()
+
+	const tlsName = "new.devel.mon.ntppool.dev"
+	oldCert, oldKey := generateTestCertificateForName(t, "old.devel.mon.ntppool.dev",
+		time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour))
+	newCert, newKey := generateTestCertificateForName(t, tlsName,
+		time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour))
+
+	cfgResp := MonitorStatusConfig{
+		Name:    "new",
+		TLSName: tlsName,
+		IPv4:    MonitorStatus{Status: "active", IP: "192.0.2.10"},
+	}
+	cfgResp.TLS.Cert = string(newCert)
+	cfgResp.TLS.Key = string(newKey)
+	env.api.SetConfigResponse(cfgResp)
+
+	ac := env.cfg.(*appConfig)
+	if err := env.cfg.SetAPIKey("key-a"); err != nil {
+		t.Fatalf("SetAPIKey: %v", err)
+	}
+	if err := ac.SaveCertificates(env.ctx, oldCert, oldKey); err != nil {
+		t.Fatalf("SaveCertificates: %v", err)
+	}
+	if err := ac.LoadCertificates(env.ctx); err != nil {
+		t.Fatalf("LoadCertificates: %v", err)
+	}
+
+	if err := env.cfg.SetAPIKey("key-b"); err != nil {
+		t.Fatalf("SetAPIKey: %v", err)
+	}
+	if err := env.cfg.Reload(env.ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	if !env.cfg.HaveCertificate() {
+		t.Fatalf("no certificate after the reload")
+	}
+	ac.lock.RLock()
+	leaf := ac.tlsCert.Leaf
+	ac.lock.RUnlock()
+	if leaf == nil {
+		t.Fatalf("certificate has no parsed leaf")
+	}
+	if leaf.Subject.CommonName != tlsName {
+		t.Errorf("certificate CN = %q, want %q", leaf.Subject.CommonName, tlsName)
+	}
+	if !env.cfg.IPv4().IsLive() {
+		t.Errorf("IPv4 not live after the reload")
+	}
 }

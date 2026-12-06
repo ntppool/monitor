@@ -16,6 +16,7 @@ import (
 	"go.ntppool.org/monitor/client/config"
 	"go.ntppool.org/monitor/client/config/checkconfig"
 	apiv2 "go.ntppool.org/monitor/gen/monitor/v2"
+	apiv2connect "go.ntppool.org/monitor/gen/monitor/v2/monitorv2connect"
 	"go.ntppool.org/monitor/mqttcm"
 )
 
@@ -33,6 +34,12 @@ func (cmd *apiOkCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	defer cancel()
 
 	log.InfoContext(ctx, "Running API diagnostics", "env", cli.DeployEnv)
+
+	// A deleted monitor has nothing to diagnose; say so and make no calls
+	if _, deleted := cli.Config.MonitorDeleted(); deleted {
+		logMonitorDeleted(ctx, log, cli.Config)
+		return config.ErrMonitorDeleted
+	}
 
 	// Step 1: Check if we have an API key
 	apiKey := cli.Config.APIKey()
@@ -119,6 +126,16 @@ func (cmd *apiOkCmd) Run(ctx context.Context, cli *ClientCmd) error {
 		log.InfoContext(ctx, "  IPv6: not configured")
 	}
 
+	for _, is4 := range []bool{true, false} {
+		if cli.Config.AddressDeleted(is4) {
+			logAddressDeleted(ctx, log, cli.Config, is4)
+		}
+	}
+	if _, deleted := cli.Config.MonitorDeleted(); deleted {
+		logMonitorDeleted(ctx, log, cli.Config)
+		return config.ErrMonitorDeleted
+	}
+
 	monitorActive := ipv4Status.IsLive() || ipv6Status.IsLive()
 	if !monitorActive {
 		log.WarnContext(ctx, "Monitor is not active (status must be 'active' or 'testing')")
@@ -133,6 +150,10 @@ func (cmd *apiOkCmd) Run(ctx context.Context, cli *ClientCmd) error {
 		err := testGRPCAPI(ctx, cli, log)
 		if err != nil {
 			log.ErrorContext(ctx, "✗ gRPC API test failed", "err", err)
+			if errors.Is(err, config.ErrMonitorDeleted) || errors.Is(err, config.ErrAddressDeleted) {
+				// checkFamilyConfig logged the advice
+				return err
+			}
 		} else {
 			log.InfoContext(ctx, "✓ gRPC API test successful")
 		}
@@ -166,24 +187,21 @@ func testGRPCAPI(ctx context.Context, cli *ClientCmd, log *slog.Logger) error {
 		return fmt.Errorf("could not setup gRPC client: %w", err)
 	}
 
-	// Try to get config via gRPC
-	cfg, err := apiC.GetConfig(ctx, &apiv2.GetConfigRequest{})
-	if err != nil {
-		if conerr, ok := errors.AsType[*connect.Error](err); ok {
-			switch conerr.Code() {
-			case connect.CodePermissionDenied:
-				return fmt.Errorf("permission denied: %w", err)
-			case connect.CodeUnauthenticated:
-				return fmt.Errorf("authentication failed: %w", err)
-			default:
-				return fmt.Errorf("gRPC error (code %v): %w", conerr.Code(), err)
-			}
+	// Get the config once per configured family, with the address: an
+	// empty MonId uses the v3 lookup, which can't report a deletion.
+	var cfg *apiv2.GetConfigResponse
+	for _, is4 := range familiesToCheck(cli.Config) {
+		famCfg, err := checkFamilyConfig(ctx, log, apiC, cli.Config, is4)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("could not get config: %w", err)
+		if cfg == nil {
+			cfg = famCfg
+		}
 	}
 
 	if cfg == nil {
-		return fmt.Errorf("received empty configuration response")
+		return fmt.Errorf("no active or testing address to check")
 	}
 
 	// Log some basic config info
@@ -238,4 +256,57 @@ func testGRPCAPI(ctx context.Context, cli *ClientCmd, log *slog.Logger) error {
 	}
 
 	return nil
+}
+
+// checkFamilyConfig calls GetConfig for the family's address. A
+// MonitorDeleted detail for the agent's own name is logged with the advice
+// to register again, and returned wrapped around config.ErrAddressDeleted
+// or config.ErrMonitorDeleted. It doesn't change the saved state.
+func checkFamilyConfig(ctx context.Context, log *slog.Logger, client apiv2connect.MonitorServiceClient, st agentState, is4 bool) (*apiv2.GetConfigResponse, error) {
+	ipc := familyConfig(st, is4)
+	if ipc.IP == nil {
+		return nil, fmt.Errorf("%s address not configured", familyName(is4))
+	}
+
+	cfg, err := client.GetConfig(ctx, &apiv2.GetConfigRequest{MonId: ipc.IP.String()})
+	if err == nil {
+		if cfg == nil {
+			return nil, fmt.Errorf("received empty configuration response for %s", ipc.IP)
+		}
+		return cfg, nil
+	}
+
+	if detail, ok := monitorDeletedDetail(err); ok && detailForName(detail, st.TLSName()) {
+		if detail.GetMonitorRemains() {
+			logAddressDeleted(ctx, log, st, is4)
+			return nil, fmt.Errorf("%s address %s: %w", familyName(is4), ipc.IP, config.ErrAddressDeleted)
+		}
+		logMonitorDeleted(ctx, log, st)
+		return nil, fmt.Errorf("%s address %s: %w", familyName(is4), ipc.IP, config.ErrMonitorDeleted)
+	}
+
+	if conerr, ok := errors.AsType[*connect.Error](err); ok {
+		switch conerr.Code() {
+		case connect.CodePermissionDenied:
+			return nil, fmt.Errorf("permission denied: %w", err)
+		case connect.CodeUnauthenticated:
+			return nil, fmt.Errorf("authentication failed: %w", err)
+		default:
+			return nil, fmt.Errorf("gRPC error (code %v): %w", conerr.Code(), err)
+		}
+	}
+	return nil, fmt.Errorf("could not get config: %w", err)
+}
+
+// familiesToCheck lists the live families, as is4 values, that api ok
+// checks with GetConfig.
+func familiesToCheck(st agentState) []bool {
+	var fams []bool
+	for _, is4 := range []bool{true, false} {
+		// monitor-api refuses GetConfig for an address that isn't live
+		if familyConfig(st, is4).IsLive() {
+			fams = append(fams, is4)
+		}
+	}
+	return fams
 }

@@ -177,6 +177,35 @@ func (_d QuerierTxWithTracing) DeleteServerScore(ctx context.Context, arg Delete
 	return _d.QuerierTx.DeleteServerScore(ctx, arg)
 }
 
+// GetDeletedMonitorTLSNameIP implements QuerierTx
+func (_d QuerierTxWithTracing) GetDeletedMonitorTLSNameIP(ctx context.Context, arg GetDeletedMonitorTLSNameIPParams) (g1 GetDeletedMonitorTLSNameIPRow, err error) {
+	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetDeletedMonitorTLSNameIP")
+	defer func() {
+		if _d._spanDecorator != nil {
+			_d._spanDecorator(_span, map[string]interface{}{
+				"ctx": ctx,
+				"arg": arg}, map[string]interface{}{
+				"g1":  g1,
+				"err": err})
+		} else if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// ErrNoRows is not an error condition, just indicates no data found
+				return
+			}
+
+			_span.RecordError(err)
+			_span.SetStatus(_codes.Error, err.Error())
+			_span.SetAttributes(
+				attribute.String("event", "error"),
+				attribute.String("message", err.Error()),
+			)
+		}
+
+		_span.End()
+	}()
+	return _d.QuerierTx.GetDeletedMonitorTLSNameIP(ctx, arg)
+}
+
 // GetMinLogScoreID implements QuerierTx
 func (_d QuerierTxWithTracing) GetMinLogScoreID(ctx context.Context) (i1 int64, err error) {
 	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetMinLogScoreID")

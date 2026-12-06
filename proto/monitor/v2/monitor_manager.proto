@@ -69,6 +69,19 @@ message SubmitResultsResponse {
   bool ok = 1;
 }
 
+// MonitorDeleted is a Connect error detail on a not_found error. It says
+// the monitor address in the request was deleted on the server.
+message MonitorDeleted {
+  // tls_name is the monitor name the lookup used (from the client
+  // certificate).
+  string tls_name = 1;
+  bytes ip_bytes = 2;
+  google.protobuf.Timestamp deleted_on = 3;
+  // monitor_remains is true when the monitor still has an address that
+  // isn't deleted.
+  bool monitor_remains = 4;
+}
+
 message NTPPacket {
   bytes source_ip_bytes = 1;
   bytes destination_ip_bytes = 2;

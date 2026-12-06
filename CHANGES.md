@@ -1,5 +1,23 @@
 # NTP Pool Monitor Changes
 
+## v4.4.0
+
+### Upgrade notes
+- **Deploy order**: deploy `monitor-api` from this release and the api release that lists deleted addresses in `/monitor/api/config` before agents from this release. Older agents keep working with both: the error code for a deleted address is still `not_found`, and the config JSON has the same shape.
+
+### Server
+- When an agent calls `GetConfig`, `GetServers` or `SubmitResults` for an address that was deleted, `monitor-api` returns `not_found` with the message `monitor address deleted` and a `MonitorDeleted` error detail (TLS name, address, deletion time, and whether the monitor has an address left). A request for an address that never existed still gets `no such monitor`. `monitor-api` logs the deleted case at INFO, and no longer logs `not_found` from `SubmitResults` as an error.
+
+### Agent
+- When one address is deleted on the server, the agent logs it once at WARN, for example `IPv6 address 2001:db8::1 was deleted from monitor ...; IPv6 monitoring stopped; run 'ntppool-agent setup' to register it again`, and stops `GetServers`, `GetConfig` and result submissions for that address. The other address carries on. When `ntppool-agent setup` makes the address active again, the agent picks it up without a restart.
+- When the whole monitor is deleted, the agent logs it at WARN, repeats the message once an hour, and stops all work: both addresses, MQTT, config reloads and token refreshes. It keeps running and starts again in the same process after a new `ntppool-agent setup`. The deletion is kept in `state.json`, so a restarted agent doesn't call the api until it is registered again.
+- Only an explicit signal from the servers counts as a deletion. Other errors are handled as before. When the api rejects the API key without such a signal, the agent logs `API key not accepted; if the monitor was deleted, run 'ntppool-agent setup' to register again`.
+- With `--once`, a deleted address or monitor makes the agent log the message and exit with an error. `--sanity-only` exits the same way for a deleted monitor.
+- `ntppool-agent api ok` reports a deleted address or monitor, and checks `GetConfig` for each active or testing address.
+- The agent drops its certificate when `ntppool-agent setup` stores a new API key, and requests a new one when the certificate is for another monitor name. A monitor registered again under a new name no longer keeps using the old certificate.
+- The message for an IP version that isn't active names its status, for example `IPv6 status is paused, waiting for activation`.
+- New metric `monitor.status`.
+
 ## v4.3.2
 
 ### Server

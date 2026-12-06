@@ -18,10 +18,12 @@ import (
 // an HTTP call that bypasses API_HOST redirection, this test will fail
 // instead of silently hitting a live deployment.
 func TestNoExternalNetwork(t *testing.T) {
-	original := apiHTTPClient.Transport
-	tripwire := &localOnlyRoundTripper{next: original}
+	// The tripwire stays installed after the test. Manager returns at
+	// once, and the reload goroutine it starts can still be sending a
+	// request when the test ends; restoring the transport then is a data
+	// race.
+	tripwire := &localOnlyRoundTripper{next: apiHTTPClient.Transport}
 	apiHTTPClient.Transport = tripwire
-	t.Cleanup(func() { apiHTTPClient.Transport = original })
 
 	env, cleanup := setupTestConfig(t)
 	defer cleanup()

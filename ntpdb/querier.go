@@ -15,6 +15,9 @@ type Querier interface {
 	CountLiveServers(ctx context.Context) ([]CountLiveServersRow, error)
 	// Remove a monitor assignment from a server
 	DeleteServerScore(ctx context.Context, arg DeleteServerScoreParams) error
+	// The most recently deleted row with this TLS name and address, and whether
+	// the TLS name still has a current row (the api's "remains" test).
+	GetDeletedMonitorTLSNameIP(ctx context.Context, arg GetDeletedMonitorTLSNameIPParams) (GetDeletedMonitorTLSNameIPRow, error)
 	// https://github.com/kyleconroy/sqlc/issues/1965
 	GetMinLogScoreID(ctx context.Context) (int64, error)
 	// Starts from server_scores so rows without recent samples are returned too
