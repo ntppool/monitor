@@ -471,3 +471,83 @@ func hasHealthyAndUnhealthy(monitors []evaluatedMonitor) bool {
 	}
 	return hasHealthy && hasUnhealthy
 }
+
+// Rule 6 promotes no more candidates than the dynamic testing target has
+// room for after the rules before it. Before the fix it promoted up to
+// baseTestingTarget whenever the server started the review without testing
+// monitors, also after Rule 1.5 and Rule 5 had filled the testing pool, and
+// Rule 2.5 (which runs before Rule 6) couldn't trim the excess.
+func TestRule6StopsAtTestingTarget(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	tests := []struct {
+		name   string
+		active int
+		// blocked candidate rows with samples; 2 raise the change limits
+		// to 3, so Rule 1.5 can demote 3 active rows
+		blocked     int
+		healthLimit int
+	}{
+		{
+			// Rule 5 fills 2, Rule 6 had promoted 5 more: 7 testing
+			name:        "7 active, health_promotions 10",
+			active:      7,
+			healthLimit: 10,
+		},
+		{
+			// Rule 1.5 demotes 3 into testing, Rule 5 fills 2, Rule 6 had
+			// promoted 1 more (the daily budget's third): 6 testing
+			name:        "10 active, default health_promotions",
+			active:      10,
+			blocked:     2,
+			healthLimit: 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := budgetScenario(tt.active, 0, 10, 0, 50)
+			for i := 0; i < tt.blocked; i++ {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           int64(40 + i),
+						ServerStatus: ntpdb.ServerScoresStatusCandidate,
+						GlobalStatus: ntpdb.MonitorsStatusPaused,
+						IsHealthy:    true,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: candidateBlock,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+
+			budget := newPromotionBudget(ntpdb.GetServerPromotionCountsRow{}, serverMode{}, tt.healthLimit)
+			changes := sl.applySelectionRules(context.Background(), rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{}, budget)
+			for _, c := range changes {
+				t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+			}
+
+			active := tt.active
+			testing := 0
+			for _, c := range changes {
+				switch c.fromStatus {
+				case ntpdb.ServerScoresStatusActive:
+					active--
+				case ntpdb.ServerScoresStatusTesting:
+					testing--
+				}
+				switch c.toStatus {
+				case ntpdb.ServerScoresStatusActive:
+					active++
+				case ntpdb.ServerScoresStatusTesting:
+					testing++
+				}
+			}
+			target := baseTestingTarget + max(0, targetActiveMonitors-active)
+			if testing != target {
+				t.Errorf("testing after the review = %d (active %d), want the target %d", testing, active, target)
+			}
+		})
+	}
+}

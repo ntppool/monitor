@@ -513,9 +513,20 @@ func (sl *Selector) applyRule6BootstrapPromotion(
 			"candidates", len(candidateMonitors))
 	}
 
-	if eligibleCandidates > 0 {
-		// In bootstrap scenario, we can promote up to baseTestingTarget at once
-		bootstrapPromotions := baseTestingTarget
+	// Up to baseTestingTarget at once, within the room the rules before
+	// (Rule 1.5 demotions, Rule 5 promotions) left under the dynamic
+	// testing target; Rule 2.5 has already run and wouldn't trim the excess
+	activeGap := max(0, selCtx.targetNumber-workingActiveCount)
+	testingCapacity := max(0, baseTestingTarget+activeGap-workingTestingCount)
+	bootstrapPromotions := min(baseTestingTarget, testingCapacity)
+
+	if eligibleCandidates > 0 && bootstrapPromotions == 0 {
+		sl.log.DebugContext(ctx, "bootstrap: testing pool already at its target",
+			"workingTestingCount", workingTestingCount,
+			"dynamicTestingTarget", baseTestingTarget+activeGap)
+	}
+
+	if eligibleCandidates > 0 && bootstrapPromotions > 0 {
 		promoted := 0
 
 		sl.log.Info("bootstrap: no testing monitors, promoting candidates to start monitoring",

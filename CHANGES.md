@@ -18,6 +18,7 @@
 - Fix: a database error other than a deadlock in one server's review (a lock or statement timeout, a dropped connection) made the selector exit, and after a restart the same server failed first again. The review is now rolled back and retried a minute later like a deadlock, and counted in `selector_reviews_failed_total{reason="other"}`. `selector once` still reviews the other servers, then exits with an error.
 - Fix: a server with more active monitors than its target kept one too many after a review that also demoted an unhealthy or silent active monitor.
 - Fix: testing → active swaps could use more than the review's promotion limit, which left no promotions for candidates in that review.
+- Fix: a server that started a review without testing monitors could end it with more testing monitors than its target, until the next review demoted the extra ones.
 
 ### Agent
 - When one address is deleted on the server, the agent logs it once at WARN, for example `IPv6 address 2001:db8::1 was deleted from monitor ...; IPv6 monitoring stopped; run 'ntppool-agent setup' to register it again`, and stops `GetServers`, `GetConfig` and result submissions for that address. The other address carries on. When `ntppool-agent setup` makes the address active again, the agent picks it up without a restart.
