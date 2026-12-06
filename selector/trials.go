@@ -127,6 +127,12 @@ func hasViolation(em evaluatedMonitor) bool {
 	return em.testingViolation != nil && em.testingViolation.Type != violationNone
 }
 
+// violates reports whether the row breaks a constraint in its current
+// status.
+func violates(em evaluatedMonitor) bool {
+	return em.currentViolation != nil && em.currentViolation.Type != violationNone
+}
+
 // globallyLive reports whether the monitor is active or testing globally.
 func globallyLive(em evaluatedMonitor) bool {
 	g := em.monitor.GlobalStatus

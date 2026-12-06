@@ -149,19 +149,19 @@ func (sl *Selector) promote(
 	return res
 }
 
-// swapTargets returns the rows of targetMonitors (sorted best first) a swap
-// can replace, in the order to try them: the rows with a soft violation
-// (candidateReplace), then the rows without a violation, each worst first.
-// Rows leaving anyway or with another violation aren't replaced.
-func swapTargets(targetMonitors []evaluatedMonitor) []evaluatedMonitor {
+// replaceOrder returns the rows of monitors (sorted best first) that a swap
+// or excess trimming can move out, in the order to take them: the rows with
+// a soft violation (candidateReplace), then the rows without a violation,
+// each worst first. Rows leaving anyway (candidateOut, candidateBlock) or
+// with another violation are left out.
+func replaceOrder(monitors []evaluatedMonitor) []evaluatedMonitor {
 	var soft, clean []evaluatedMonitor
-	for i := len(targetMonitors) - 1; i >= 0; i-- {
-		em := targetMonitors[i]
+	for i := len(monitors) - 1; i >= 0; i-- {
+		em := monitors[i]
 		switch {
 		case em.recommendedState == candidateReplace:
 			soft = append(soft, em)
-		case em.recommendedState != candidateOut &&
-			(em.currentViolation == nil || em.currentViolation.Type == violationNone):
+		case em.recommendedState != candidateOut && em.recommendedState != candidateBlock && !violates(em):
 			clean = append(clean, em)
 		}
 	}
@@ -170,7 +170,7 @@ func swapTargets(targetMonitors []evaluatedMonitor) []evaluatedMonitor {
 
 // attemptPerformanceReplacement lets rows of replacerMonitors (sorted best
 // first) replace rows of targetMonitors across step, within
-// changesRemaining of the promotion budget, in the order of swapTargets. A
+// changesRemaining of the promotion budget, in the order of replaceOrder. A
 // row with a soft violation is replaced by any healthy row with the samples
 // for the step; a row without a violation only by a row that outperforms
 // it.
@@ -194,7 +194,7 @@ func (sl *Selector) attemptPerformanceReplacement(
 		slog.Int("budget", changesRemaining),
 	)
 
-	eligibleTargetMonitors := swapTargets(targetMonitors)
+	eligibleTargetMonitors := replaceOrder(targetMonitors)
 	if len(eligibleTargetMonitors) == 0 {
 		sl.log.DebugContext(ctx, "no eligible target monitors for replacement")
 		return changes

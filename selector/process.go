@@ -146,8 +146,7 @@ func (sl *Selector) applyRule1ImmediateBlocking(
 // violation doesn't count: an unhealthy or globally pending row with one is
 // held at the threshold like the same row without it.
 func isMandatoryRemoval(em evaluatedMonitor) bool {
-	if em.currentViolation != nil && em.currentViolation.Type != violationNone &&
-		!em.currentViolation.Type.soft() {
+	if violates(em) && !em.currentViolation.Type.soft() {
 		return true
 	}
 	return !em.monitor.HasMetrics && inService(em.monitor.ServerStatus)
@@ -345,16 +344,16 @@ func (sl *Selector) applyRule1_5ActiveExcessDemotion(
 
 			// Rows with a soft violation go first, worst first: they
 			// only stay until a swap replaces them
-			var others []evaluatedMonitor
-			for i := len(activeMonitors) - 1; i >= 0 && actualDemotions < demotionsNeeded; i-- {
-				if activeMonitors[i].recommendedState == candidateReplace {
-					demote(activeMonitors[i])
-				}
-			}
+			var soft, others []evaluatedMonitor
 			for _, em := range activeMonitors {
-				if em.recommendedState != candidateReplace {
+				if em.recommendedState == candidateReplace {
+					soft = append(soft, em)
+				} else {
 					others = append(others, em)
 				}
+			}
+			for i := len(soft) - 1; i >= 0 && actualDemotions < demotionsNeeded; i-- {
+				demote(soft[i])
 			}
 
 			// Use existing sort order - take worst performers from end of list
@@ -495,31 +494,18 @@ func (sl *Selector) applyRule2_5TestingPoolManagement(
 		}
 
 		// Demote rows with a soft violation first, then the
-		// worst-performing healthy testing monitors, each worst first
-		demoted := 0
-		eligible := []func(evaluatedMonitor) bool{
-			func(em evaluatedMonitor) bool { return em.recommendedState == candidateReplace },
-			// Skip if already marked for demotion/blocking or has violations
-			func(em evaluatedMonitor) bool {
-				return em.recommendedState != candidateOut && em.recommendedState != candidateBlock &&
-					(em.currentViolation == nil || em.currentViolation.Type == violationNone)
-			},
-		}
-		for _, ok := range eligible {
-			for i := len(testingMonitors) - 1; i >= 0 && demoted < demotionsNeeded; i-- {
-				em := testingMonitors[i]
-				if !ok(em) {
-					continue
-				}
-				changes = append(changes, statusChange{
-					monitorID:  em.monitor.ID,
-					fromStatus: ntpdb.ServerScoresStatusTesting,
-					toStatus:   ntpdb.ServerScoresStatusCandidate,
-					reason:     "excess testing monitors",
-				})
-				demoted++
-				workingTestingCount--
+		// worst-performing healthy testing monitors
+		for _, em := range replaceOrder(testingMonitors) {
+			if len(changes) >= demotionsNeeded {
+				break
 			}
+			changes = append(changes, statusChange{
+				monitorID:  em.monitor.ID,
+				fromStatus: ntpdb.ServerScoresStatusTesting,
+				toStatus:   ntpdb.ServerScoresStatusCandidate,
+				reason:     "excess testing monitors",
+			})
+			workingTestingCount--
 		}
 	}
 
