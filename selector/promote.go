@@ -47,14 +47,18 @@ func (sl *Selector) testingToActive() promotionStep {
 }
 
 // candidateToTesting is the step of Rule 5. Only globally active or
-// testing monitors fill free slots.
+// testing monitors that aren't unhealthy fill free slots: Rule 2 would
+// demote an unhealthy one on the next review. Rule 6 (bootstrap) has its
+// own fallback to unhealthy candidates.
 func (sl *Selector) candidateToTesting() promotionStep {
 	return promotionStep{
-		rule:              "rule 5",
-		from:              ntpdb.ServerScoresStatusCandidate,
-		to:                ntpdb.ServerScoresStatusTesting,
-		minCount:          monitorsettings.Derive(sl.currentSettings()).CandidateRequired,
-		fillEligible:      globallyLive,
+		rule:     "rule 5",
+		from:     ntpdb.ServerScoresStatusCandidate,
+		to:       ntpdb.ServerScoresStatusTesting,
+		minCount: monitorsettings.Derive(sl.currentSettings()).CandidateRequired,
+		fillEligible: func(em evaluatedMonitor) bool {
+			return globallyLive(em) && !(em.monitor.HasMetrics && !em.monitor.IsHealthy)
+		},
 		fillReason:        "candidate to testing",
 		swapPromoteReason: "replacement promotion",
 		swapDemoteReason:  "replaced by better candidate",

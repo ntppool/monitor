@@ -956,3 +956,46 @@ func TestRule3SwapsStayWithinPromotionLimit(t *testing.T) {
 		})
 	}
 }
+
+// Rule 5 fills free testing slots only with healthy candidates (or ones
+// without a health result yet). An unhealthy one would be demoted by Rule 2
+// on the next review and use the promotion budget again and again. Rule 6
+// (bootstrap, no testing monitors) keeps its fallback to unhealthy
+// candidates; see TestRule6UnhealthyFallbackNextReview.
+func TestRule5FillSkipsUnhealthyCandidates(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	tests := []struct {
+		name      string
+		unhealthy []int64 // candidate ids that are unhealthy
+		want      []int64
+	}{
+		{name: "all unhealthy", unhealthy: []int64{20, 21, 22}, want: nil},
+		{name: "best unhealthy", unhealthy: []int64{20}, want: []int64{21, 22}},
+		{name: "all healthy", want: []int64{20, 21}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// 7 active, 3 testing: 2 free testing slots
+			rows := budgetScenario(7, 3, 3, 50, 20)
+			for i := range rows {
+				if slices.Contains(tt.unhealthy, rows[i].monitor.ID) {
+					rows[i].monitor.IsHealthy = false
+					rows[i].recommendedState = candidateOut
+				}
+			}
+
+			budget := sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows)
+			changes := sl.applySelectionRules(context.Background(), rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{}, budget)
+			for _, c := range changes {
+				t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+			}
+
+			got := changedIDs(changes, ntpdb.ServerScoresStatusCandidate, ntpdb.ServerScoresStatusTesting)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("candidate -> testing = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

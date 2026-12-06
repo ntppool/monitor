@@ -110,6 +110,11 @@ monitor are removed by Rule 2 whatever their violation. A soft violation
 doesn't make that removal ignore the safe threshold (target - 2 for
 active, 3 for testing); a hard one or missing samples does.
 
+Rule 5 fills a free testing slot only with a candidate that isn't
+unhealthy, since Rule 2 would remove it again. Rule 6, for a server that
+starts the review without testing monitors, promotes the healthy
+candidates first and then unhealthy ones.
+
 The review's diversity check leaves out the rows that are leaving anyway
 (`leavesAnyway`): rows of a monitor that isn't globally active or
 testing, rows with another violation, rows without samples and unhealthy
