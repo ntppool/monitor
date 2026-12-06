@@ -888,3 +888,71 @@ func TestSelectionRulesSkipRowsChangedEarlier(t *testing.T) {
 		})
 	}
 }
+
+// A Rule 3 swap costs 2 of the review's promotion limit. Rule 3 makes no
+// swap the limit can't pay for in full, and Rule 5 gets what is left.
+// Before the fix a second swap started while 1 change was left, so with a
+// limit of 3 Rule 3 made 4 changes and Rule 5 got none.
+func TestRule3SwapsStayWithinPromotionLimit(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	tests := []struct {
+		name string
+		// blocked candidate rows with samples; 2 raise the limits from 2
+		// to 3 (calculateChangeLimits)
+		blocked    int
+		promotions int
+		wantSwaps  int
+		wantRule5  int
+	}{
+		{name: "limit 2", blocked: 0, promotions: 2, wantSwaps: 1, wantRule5: 0},
+		{name: "limit 3", blocked: 2, promotions: 3, wantSwaps: 1, wantRule5: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// 7 active (no free active slot), 3 testing monitors much
+			// better than the active ones, 3 candidates for Rule 5
+			rows := budgetScenario(7, 3, 3, 5, 5)
+			for i := range rows {
+				switch rows[i].monitor.ServerStatus {
+				case ntpdb.ServerScoresStatusActive:
+					rows[i].monitor.Priority = 100 + i
+				case ntpdb.ServerScoresStatusTesting:
+					rows[i].monitor.Count = monitorsettings.HistoricalMinForActive
+				}
+			}
+			for i := 0; i < tt.blocked; i++ {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           int64(30 + i),
+						ServerStatus: ntpdb.ServerScoresStatusCandidate,
+						GlobalStatus: ntpdb.MonitorsStatusPaused,
+						IsHealthy:    true,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: candidateBlock,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+			if got := calculateChangeLimits(7, sl.countBlocked(withSamples(rows))).promotions; got != tt.promotions {
+				t.Fatalf("promotion limit = %d, want %d", got, tt.promotions)
+			}
+
+			// Bootstrap mode, so the daily budget doesn't limit the swaps
+			budget := newPromotionBudget(ntpdb.GetServerPromotionCountsRow{}, serverMode{Bootstrap: true}, 3)
+			changes := sl.applySelectionRules(context.Background(), rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{}, budget)
+			for _, c := range changes {
+				t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+			}
+
+			if got := countChanges(changes, ntpdb.ServerScoresStatusTesting, ntpdb.ServerScoresStatusActive, ""); got != tt.wantSwaps {
+				t.Errorf("testing -> active = %d, want %d", got, tt.wantSwaps)
+			}
+			if got := countChanges(changes, ntpdb.ServerScoresStatusCandidate, ntpdb.ServerScoresStatusTesting, ""); got != tt.wantRule5 {
+				t.Errorf("candidate -> testing = %d, want %d", got, tt.wantRule5)
+			}
+		})
+	}
+}

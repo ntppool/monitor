@@ -230,7 +230,8 @@ func (sl *Selector) attemptPerformanceReplacement(
 	for _, targetMonitor := range eligibleTargetMonitors {
 		soft := targetMonitor.recommendedState == candidateReplace
 
-		if replacements*step.swapCost >= changesRemaining {
+		// A swap is made in full or not at all
+		if (replacements+1)*step.swapCost > changesRemaining {
 			sl.log.DebugContext(
 				ctx, "replacement budget exhausted",
 				slog.Int("replacements", replacements),
