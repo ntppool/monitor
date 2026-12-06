@@ -208,11 +208,11 @@ func (l *LocalOK) update(ctx context.Context) bool {
 	}
 
 	failureThreshold := len(hosts) - ((len(hosts) + 2) / 2)
-	log.InfoContext(ctx, "local-check", "failures", fails, "threshold", failureThreshold, "hosts", len(hosts))
 
 	ok := fails <= failureThreshold
 
 	if !ok {
+		log.WarnContext(ctx, "local-check", "failures", fails, "threshold", failureThreshold, "hosts", len(hosts))
 		span.RecordError(fmt.Errorf("too many failures"),
 			trace.WithAttributes(
 				attribute.Int("failures", fails),
@@ -220,6 +220,8 @@ func (l *LocalOK) update(ctx context.Context) bool {
 			),
 		)
 		span.SetStatus(codes.Error, "too many failures")
+	} else {
+		log.InfoContext(ctx, "local-check", "failures", fails, "threshold", failureThreshold, "hosts", len(hosts))
 	}
 
 	return ok
