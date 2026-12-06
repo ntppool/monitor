@@ -24,7 +24,7 @@ Use the **Mimir (ntpmonitor)** data source in Grafana.
 | `monitor.local_check_paused` | Gauge | 0 or 1 | `ip_version` (`v4`, `v6`) | Whether the local clock check is blocking polling for this family. |
 | `monitor.local_check_up` | Gauge | 0 or 1 | `host`, `ip_version` (`v4`, `v6`) | Latest local NTP check for each tested reference host (1 passed, 0 failed). |
 | `monitor.local_check_time` | Gauge | Unix seconds | `host`, `ip_version` (`v4`, `v6`) | Time of the latest check for each tested reference host. |
-| `monitor.get_servers_poll_interval` | Histogram | Seconds | `ip_version` (`ipv4`, `ipv6`), `previous_outcome` (`empty`, `work`, `error`) | Time between consecutive `GetServers` starts, labeled by the earlier attempt's outcome. The first poll at startup or after a pause has no interval sample. |
+| `monitor.get_servers_poll_interval` | Histogram | Seconds | `ip_version` (`v4`, `v6`), `previous_outcome` (`empty`, `work`, `error`) | Time between consecutive `GetServers` starts, labeled by the earlier attempt's outcome. The first poll at startup or after a pause has no interval sample. |
 | `monitor.servers_checked_total` | Counter | Server checks | `ip_version` (`ipv4`, `ipv6`) | Calls to check an NTP server, including the local check's reference hosts. |
 | `monitor.ntp_queries_sent_total` | Counter | NTP queries | `ip_version` (`ipv4`, `ipv6`) | Individual NTP query attempts, including failures. A server check can send several queries. |
 | `monitor.rpc_requests_total` | Counter | RPC attempts | `type` (`config`, `getServers`, `submitResults`), `status_code` (`success`, `error`) | Agent calls to those three procedures. |

@@ -385,11 +385,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		return fmt.Errorf("health check failed")
 	}
 
-	ipVersion := "ipv6"
-	if ipc.IP.Is4() {
-		ipVersion = "ipv4"
-	}
-
+	ipVersion := metrics.IPVersion(ipc.IP.Is4())
 	clearLocalCheckPause := func() {}
 
 	loop := &pollLoop{
@@ -397,13 +393,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		once:     cmd.Once,
 		schedule: newPollSchedule(),
 		sampler: &pollSampler{record: func(seconds float64, previous pollOutcome) {
-			if metrics.GetServersPollInterval == nil {
-				return
-			}
-			metrics.GetServersPollInterval.Record(ctx, seconds, metric.WithAttributes(
-				attribute.String("ip_version", ipVersion),
-				attribute.String("previous_outcome", string(previous)),
-			))
+			metrics.RecordGetServersPollInterval(ctx, ipVersion, seconds, string(previous))
 		}},
 		now:        time.Now,
 		sleepUntil: sleepUntil,
@@ -426,11 +416,9 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		},
 	}
 	if !cmd.Once {
-		// Match the v4/v6 labels on the per-host local check metrics.
-		family := strings.TrimPrefix(ipVersion, "ip")
-		clearLocalCheckPause = func() { metrics.ClearLocalCheckPaused(family) }
+		clearLocalCheckPause = func() { metrics.ClearLocalCheckPaused(ipVersion) }
 		defer clearLocalCheckPause()
-		loop.reportLocalCheckPause = func(paused bool) { metrics.SetLocalCheckPaused(family, paused) }
+		loop.reportLocalCheckPause = func(paused bool) { metrics.SetLocalCheckPaused(ipVersion, paused) }
 	}
 
 	return loop.run(ctx)

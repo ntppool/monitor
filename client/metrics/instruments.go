@@ -40,6 +40,26 @@ var localChecks = struct {
 	paused:      make(map[string]int64),
 }
 
+// IPVersion is the ip_version attribute value: "v4" for IPv4, else "v6".
+func IPVersion(is4 bool) string {
+	if is4 {
+		return "v4"
+	}
+	return "v6"
+}
+
+// RecordGetServersPollInterval records the seconds between two GetServers
+// starts, labeled with how the earlier attempt ended.
+func RecordGetServersPollInterval(ctx context.Context, ipVersion string, seconds float64, previousOutcome string) {
+	if GetServersPollInterval == nil {
+		return
+	}
+	GetServersPollInterval.Record(ctx, seconds, metric.WithAttributes(
+		attribute.String("ip_version", ipVersion),
+		attribute.String("previous_outcome", previousOutcome),
+	))
+}
+
 // SetLocalCheckResults replaces the observations for one IP family.
 // The caller gives up ownership of results.
 func SetLocalCheckResults(ipVersion string, results map[string]LocalCheckResult) {

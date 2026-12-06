@@ -86,10 +86,7 @@ func (l *LocalOK) update(ctx context.Context) bool {
 	cfg := l.conf.GetConfig()
 	log := logger.FromContext(ctx)
 
-	ipVersion := "v6"
-	if l.isv4 {
-		ipVersion = "v4"
-	}
+	ipVersion := metrics.IPVersion(l.isv4)
 
 	if cfg == nil || cfg.IP == nil || !cfg.IP.IsValid() || cfg.IP.Is4() != l.isv4 {
 		log.WarnContext(ctx, "local check configuration does not match the monitor IP family", "ip_version", ipVersion)

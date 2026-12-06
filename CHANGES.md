@@ -32,7 +32,7 @@
 - After an empty batch the agent waits 3 seconds, or the `monitor-api` idle hint, and 1.5 times longer after each empty batch, up to 2 minutes (±30%). It keeps that pace until it gets work. Before, it started over at 3 seconds after 15 minutes of empty batches.
 - Errors back off on their own, from 3 seconds up to 2 minutes, and start over after 15 minutes as before. An error no longer resets the wait between empty batches.
 - After a partial batch the agent starts its next `GetServers` no sooner than the `monitor-api` partial interval after the start of the previous one, also when the batch failed. After a full batch it polls again at once.
-- New metric `monitor.get_servers_poll_interval`: the seconds between `GetServers` starts, by `ip_version` and how the earlier call ended (`previous_outcome`: `empty`, `work`, `error`).
+- New metric `monitor.get_servers_poll_interval`: the seconds between `GetServers` starts, by `ip_version` (`v4`, `v6`) and how the earlier call ended (`previous_outcome`: `empty`, `work`, `error`).
 - Fix: the agent checks that its IP version is active, that no other client holds its MQTT session, and the local clock before every `GetServers` call. Before, it checked the first two only when it got work or after 15 minutes of empty batches or errors, so it could take and submit a batch while another client held its session.
 
 ### Build

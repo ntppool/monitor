@@ -532,7 +532,7 @@ func TestPollIntervalSamplesPerFamily(t *testing.T) {
 			got[family] = append(got[family], sample{seconds, previous})
 		}}
 	}
-	v4, v6 := sampler("ipv4"), sampler("ipv6")
+	v4, v6 := sampler("v4"), sampler("v6")
 
 	v4.start(t0)
 	v6.start(t0.Add(time.Second))
@@ -545,11 +545,11 @@ func TestPollIntervalSamplesPerFamily(t *testing.T) {
 	v4.start(t0.Add(7 * time.Second))
 	v6.start(t0.Add(7 * time.Second))
 
-	if want := []sample{{5, pollWork}, {2, pollEmpty}}; !slices.Equal(got["ipv4"], want) {
-		t.Errorf("ipv4 samples = %v, want %v", got["ipv4"], want)
+	if want := []sample{{5, pollWork}, {2, pollEmpty}}; !slices.Equal(got["v4"], want) {
+		t.Errorf("v4 samples = %v, want %v", got["v4"], want)
 	}
-	if want := []sample{{3, pollEmpty}, {3, pollError}}; !slices.Equal(got["ipv6"], want) {
-		t.Errorf("ipv6 samples = %v, want %v", got["ipv6"], want)
+	if want := []sample{{3, pollEmpty}, {3, pollError}}; !slices.Equal(got["v6"], want) {
+		t.Errorf("v6 samples = %v, want %v", got["v6"], want)
 	}
 }
 
