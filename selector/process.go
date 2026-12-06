@@ -330,23 +330,40 @@ func (sl *Selector) applyRule1_5ActiveExcessDemotion(
 		demotionsNeeded := min(excessActive, availableDemotions)
 
 		if demotionsNeeded > 0 {
-			// Use existing sort order - take worst performers from end of list
-			startIndex := len(activeMonitors) - demotionsNeeded
 			actualDemotions := 0
+			demote := func(em evaluatedMonitor) {
+				changes = append(changes, statusChange{
+					monitorID:  em.monitor.ID,
+					fromStatus: ntpdb.ServerScoresStatusActive,
+					toStatus:   ntpdb.ServerScoresStatusTesting,
+					reason:     "excess active demotion",
+				})
+				workingActiveCount--
+				workingTestingCount++
+				actualDemotions++
+			}
 
-			for i := startIndex; i < len(activeMonitors) && actualDemotions < demotionsNeeded; i++ {
-				em := activeMonitors[i]
+			// Rows with a soft violation go first, worst first: they
+			// only stay until a swap replaces them
+			var others []evaluatedMonitor
+			for i := len(activeMonitors) - 1; i >= 0 && actualDemotions < demotionsNeeded; i-- {
+				if activeMonitors[i].recommendedState == candidateReplace {
+					demote(activeMonitors[i])
+				}
+			}
+			for _, em := range activeMonitors {
+				if em.recommendedState != candidateReplace {
+					others = append(others, em)
+				}
+			}
+
+			// Use existing sort order - take worst performers from end of list
+			startIndex := max(0, len(others)-(demotionsNeeded-actualDemotions))
+			for i := startIndex; i < len(others) && actualDemotions < demotionsNeeded; i++ {
+				em := others[i]
 				// Only demote healthy monitors (not ones already marked for demotion/blocking)
 				if em.recommendedState != candidateOut && em.recommendedState != candidateBlock {
-					changes = append(changes, statusChange{
-						monitorID:  em.monitor.ID,
-						fromStatus: ntpdb.ServerScoresStatusActive,
-						toStatus:   ntpdb.ServerScoresStatusTesting,
-						reason:     "excess active demotion",
-					})
-					workingActiveCount--
-					workingTestingCount++
-					actualDemotions++
+					demote(em)
 				}
 			}
 
@@ -477,13 +494,23 @@ func (sl *Selector) applyRule2_5TestingPoolManagement(
 				"demotionsNeeded", demotionsNeeded)
 		}
 
-		// Demote worst-performing healthy testing monitors
+		// Demote rows with a soft violation first, then the
+		// worst-performing healthy testing monitors, each worst first
 		demoted := 0
-		for i := len(testingMonitors) - 1; i >= 0 && demoted < demotionsNeeded; i-- {
-			em := testingMonitors[i]
+		eligible := []func(evaluatedMonitor) bool{
+			func(em evaluatedMonitor) bool { return em.recommendedState == candidateReplace },
 			// Skip if already marked for demotion/blocking or has violations
-			if em.recommendedState != candidateOut && em.recommendedState != candidateBlock &&
-				(em.currentViolation == nil || em.currentViolation.Type == violationNone) {
+			func(em evaluatedMonitor) bool {
+				return em.recommendedState != candidateOut && em.recommendedState != candidateBlock &&
+					(em.currentViolation == nil || em.currentViolation.Type == violationNone)
+			},
+		}
+		for _, ok := range eligible {
+			for i := len(testingMonitors) - 1; i >= 0 && demoted < demotionsNeeded; i-- {
+				em := testingMonitors[i]
+				if !ok(em) {
+					continue
+				}
 				changes = append(changes, statusChange{
 					monitorID:  em.monitor.ID,
 					fromStatus: ntpdb.ServerScoresStatusTesting,

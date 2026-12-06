@@ -232,6 +232,24 @@ func TestSelectionRulesSoftViolations(t *testing.T) {
 			want:    map[int64]ntpdb.ServerScoresStatus{5: testing_},
 			reasons: map[int64]string{5: "gradual removal (health or constraints)"},
 		},
+		{
+			// 2 over the target: the soft violator, then the worst row
+			name: "rule 1.5 demotes the soft violator before a worse row",
+			rows: concatRows(softRows(1, 3, active, forActive),
+				[]softRow{{id: 3, status: active, count: forActive, limit: true}},
+				softRows(4, 10, active, forActive)),
+			want:    map[int64]ntpdb.ServerScoresStatus{3: testing_, 9: testing_},
+			reasons: map[int64]string{3: "excess active demotion"},
+		},
+		{
+			// 2 over the testing target of 5
+			name: "rule 2.5 demotes the soft violator before a worse row",
+			rows: concatRows(softRows(1, 8, active, forActive), softRows(10, 12, testing_, forTesting),
+				[]softRow{{id: 12, status: testing_, count: forTesting, limit: true}},
+				softRows(13, 17, testing_, forTesting)),
+			want:    map[int64]ntpdb.ServerScoresStatus{12: candidate, 16: candidate},
+			reasons: map[int64]string{12: "excess testing monitors"},
+		},
 	}
 
 	for _, tt := range tests {
