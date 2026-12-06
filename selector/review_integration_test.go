@@ -26,13 +26,15 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 	defer s.cleanup()
 
 	const (
-		betterID    = 94120
-		worseID     = 94121
+		pausedID    = 94120
 		otherServer = 94200
 	)
-	// Two testing monitors in one /20: the review demotes the worse one.
-	s.addMonitor(betterID, "192.0.2.10", "testing", 16000)
-	s.addMonitor(worseID, "192.0.2.11", "testing", 20000)
+	// An active row of a globally paused monitor: the review moves it to
+	// candidate.
+	s.addMonitor(pausedID, "192.0.2.10", "active", 3000)
+	if _, err := tdb.Exec(ctx, `UPDATE monitors SET status = 'paused' WHERE id = $1`, pausedID); err != nil {
+		t.Fatalf("pause monitor: %v", err)
+	}
 	s.clearStatusLog()
 
 	cleanupOther := func() { cleanupReviewServer(t, tdb, otherServer, nil, nil) }
@@ -69,8 +71,7 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 	// The failed review was rolled back and is due again after
 	// reviewRetryDelay.
 	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
-		betterID: ntpdb.ServerScoresStatusTesting,
-		worseID:  ntpdb.ServerScoresStatusTesting,
+		pausedID: ntpdb.ServerScoresStatusActive,
 	})
 	if next := nextReview(t, tdb, s.serverID); next.Before(before.Add(reviewRetryDelay)) || next.After(time.Now().Add(reviewRetryDelay)) {
 		t.Errorf("next review of the failed server = %v, want %v after the review", next, reviewRetryDelay)
@@ -110,8 +111,7 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 		t.Fatalf("reviewServers without the trigger = %d, %v; want 1, nil", reviewed, err)
 	}
 	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
-		betterID: ntpdb.ServerScoresStatusTesting,
-		worseID:  ntpdb.ServerScoresStatusCandidate,
+		pausedID: ntpdb.ServerScoresStatusCandidate,
 	})
 	if got := counterValue(t, metrics.ReviewsFailed.WithLabelValues("deadlock")); got != 1 {
 		t.Errorf("selector_reviews_failed_total{reason=deadlock} after the retry = %v, want 1", got)

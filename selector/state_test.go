@@ -17,6 +17,7 @@ func TestCandidateStateString(t *testing.T) {
 		{candidateOut, "candidateOut"},
 		{candidateBlock, "candidateBlock"},
 		{candidatePending, "candidatePending"},
+		{candidateReplace, "candidateReplace"},
 	}
 
 	for _, tt := range tests {
@@ -147,6 +148,81 @@ func TestDetermineState(t *testing.T) {
 			},
 			violation: constraintViolation{Type: violationNone},
 			want:      candidateIn,
+		},
+		{
+			name: "healthy_active_monitor_with_limit_violation_waits_for_replacement",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusActive,
+				ServerStatus: ntpdb.ServerScoresStatusActive,
+				HasMetrics:   true,
+				IsHealthy:    true,
+			},
+			violation: constraintViolation{Type: violationLimit},
+			want:      candidateReplace,
+		},
+		{
+			name: "healthy_testing_monitor_with_diversity_violation_waits_for_replacement",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusTesting,
+				ServerStatus: ntpdb.ServerScoresStatusTesting,
+				HasMetrics:   true,
+				IsHealthy:    true,
+			},
+			violation: constraintViolation{Type: violationNetworkDiversity},
+			want:      candidateReplace,
+		},
+		{
+			name: "unhealthy_monitor_with_soft_violation_is_candidate_out",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusActive,
+				ServerStatus: ntpdb.ServerScoresStatusActive,
+				HasMetrics:   true,
+				IsHealthy:    false,
+			},
+			violation: constraintViolation{Type: violationNetworkDiversity},
+			want:      candidateOut,
+		},
+		{
+			name: "active_monitor_without_samples_with_soft_violation_is_candidate_out",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusActive,
+				ServerStatus: ntpdb.ServerScoresStatusActive,
+			},
+			violation: constraintViolation{Type: violationLimit},
+			want:      candidateOut,
+		},
+		{
+			name: "healthy_active_monitor_with_hard_violation_is_candidate_out",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusActive,
+				ServerStatus: ntpdb.ServerScoresStatusActive,
+				HasMetrics:   true,
+				IsHealthy:    true,
+			},
+			violation: constraintViolation{Type: violationNetworkSameSubnet},
+			want:      candidateOut,
+		},
+		{
+			name: "globally_pending_monitor_with_soft_violation_is_candidate_out",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusPending,
+				ServerStatus: ntpdb.ServerScoresStatusActive,
+				HasMetrics:   true,
+				IsHealthy:    true,
+			},
+			violation: constraintViolation{Type: violationLimit},
+			want:      candidateOut,
+		},
+		{
+			name: "candidate_with_soft_violation_is_candidate_out",
+			monitor: monitorCandidate{
+				GlobalStatus: ntpdb.MonitorsStatusActive,
+				ServerStatus: ntpdb.ServerScoresStatusCandidate,
+				HasMetrics:   true,
+				IsHealthy:    true,
+			},
+			violation: constraintViolation{Type: violationNetworkDiversity},
+			want:      candidateOut,
 		},
 		{
 			name: "unhealthy_monitor_is_candidate_out",
@@ -291,5 +367,23 @@ func TestIsOutOfOrder(t *testing.T) {
 					tt.wantBest, tt.wantReplace, tt.wantFound)
 			}
 		})
+	}
+}
+
+func TestConstraintViolationTypeSoft(t *testing.T) {
+	tests := []struct {
+		t    constraintViolationType
+		want bool
+	}{
+		{violationNone, false},
+		{violationNetworkSameSubnet, false},
+		{violationAccount, false},
+		{violationLimit, true},
+		{violationNetworkDiversity, true},
+	}
+	for _, tt := range tests {
+		if got := tt.t.soft(); got != tt.want {
+			t.Errorf("%q.soft() = %v, want %v", tt.t, got, tt.want)
+		}
 	}
 }

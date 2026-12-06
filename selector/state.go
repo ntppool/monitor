@@ -15,6 +15,7 @@ const (
 	candidateOut                    // Should be demoted (gradual)
 	candidateBlock                  // Should be removed immediately
 	candidatePending                // Should remain as candidate
+	candidateReplace                // Soft violation: stays until a swap replaces it
 )
 
 // IsOutOfOrder returns the "most out of order" of the currently active monitors.
@@ -136,7 +137,13 @@ func (sl *Selector) determineState(
 
 	// STEP 3: Apply constraint validation (only for globally active/testing monitors)
 	if violation.Type != violationNone {
-		// All constraint violations trigger gradual removal
+		// A healthy active or testing row that reports samples and only
+		// breaks a soft constraint stays until a swap replaces it. Other
+		// violations trigger gradual removal.
+		if violation.Type.soft() && inService(monitor.ServerStatus) &&
+			monitor.HasMetrics && monitor.IsHealthy {
+			return candidateReplace
+		}
 		return candidateOut
 	}
 

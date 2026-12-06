@@ -1347,9 +1347,9 @@ func TestNextReviewKeepsPromotions(t *testing.T) {
 }
 
 // Two testing monitors in one /20 conflict with each other; the review
-// demotes the worse one and keeps the other, as it does for an account over
-// its limit.
-func TestReviewDemotesWorseOfPair(t *testing.T) {
+// flags only the worse one, as it does for an account over its limit. The
+// worse one stays in testing until a candidate replaces it.
+func TestReviewReplacesWorseOfPair(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	defer tdb.Close()
 
@@ -1357,19 +1357,47 @@ func TestReviewDemotesWorseOfPair(t *testing.T) {
 	defer s.cleanup()
 
 	const (
-		betterID = 93420
-		worseID  = 93421
+		betterID    = 93420
+		worseID     = 93421
+		candidateID = 93430
 	)
+	// 7 active and 5 testing rows, the targets, so the candidate can only
+	// come in by a swap
+	s.addMonitor(93407, "198.18.96.1", "active", 3000)
 	s.addMonitor(betterID, "192.0.2.10", "testing", 16000)
 	s.addMonitor(worseID, "192.0.2.11", "testing", 20000)
+	for i := range int64(3) {
+		s.addMonitor(93422+i, fmt.Sprintf("198.18.%d.1", 112+i*16), "testing", 18000)
+	}
 	s.clearStatusLog()
 
-	if !reviewServer(t, tdb, s.serverID).Changed {
-		t.Fatal("review made no changes")
-	}
+	reviewServer(t, tdb, s.serverID)
 	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
 		betterID: ntpdb.ServerScoresStatusTesting,
-		worseID:  ntpdb.ServerScoresStatusCandidate,
+		worseID:  ntpdb.ServerScoresStatusTesting,
+	})
+	for id, want := range map[int64]string{betterID: "", worseID: string(violationNetworkDiversity)} {
+		var got *string
+		err := tdb.QueryRow(tdb.Context(), `
+			SELECT constraint_violation_type FROM server_scores
+			 WHERE server_id = $1 AND monitor_id = $2`, s.serverID, id).Scan(&got)
+		if err != nil {
+			t.Fatalf("read violation of monitor %d: %v", id, err)
+		}
+		if (got == nil && want != "") || (got != nil && *got != want) {
+			t.Errorf("monitor %d violation = %v, want %q", id, got, want)
+		}
+	}
+
+	// A candidate ranked below both replaces the worse one
+	s.addMonitor(candidateID, "203.0.113.10", "candidate", 30000)
+	if !reviewServer(t, tdb, s.serverID).Changed {
+		t.Fatal("review with a candidate made no changes")
+	}
+	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
+		betterID:    ntpdb.ServerScoresStatusTesting,
+		worseID:     ntpdb.ServerScoresStatusCandidate,
+		candidateID: ntpdb.ServerScoresStatusTesting,
 	})
 	if n := s.demotions(); n != 1 {
 		t.Errorf("testing -> candidate demotions = %d, want 1", n)

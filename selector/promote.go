@@ -149,9 +149,31 @@ func (sl *Selector) promote(
 	return res
 }
 
+// swapTargets returns the rows of targetMonitors (sorted best first) a swap
+// can replace, in the order to try them: the rows with a soft violation
+// (candidateReplace), then the rows without a violation, each worst first.
+// Rows leaving anyway or with another violation aren't replaced.
+func swapTargets(targetMonitors []evaluatedMonitor) []evaluatedMonitor {
+	var soft, clean []evaluatedMonitor
+	for i := len(targetMonitors) - 1; i >= 0; i-- {
+		em := targetMonitors[i]
+		switch {
+		case em.recommendedState == candidateReplace:
+			soft = append(soft, em)
+		case em.recommendedState != candidateOut &&
+			(em.currentViolation == nil || em.currentViolation.Type == violationNone):
+			clean = append(clean, em)
+		}
+	}
+	return append(soft, clean...)
+}
+
 // attemptPerformanceReplacement lets rows of replacerMonitors (sorted best
-// first) replace worse rows of targetMonitors across step, worst target
-// first, within changesRemaining of the promotion budget.
+// first) replace rows of targetMonitors across step, within
+// changesRemaining of the promotion budget, in the order of swapTargets. A
+// row with a soft violation is replaced by any healthy row with the samples
+// for the step; a row without a violation only by a row that outperforms
+// it.
 func (sl *Selector) attemptPerformanceReplacement(
 	ctx context.Context,
 	selCtx selectionContext,
@@ -172,15 +194,7 @@ func (sl *Selector) attemptPerformanceReplacement(
 		slog.Int("budget", changesRemaining),
 	)
 
-	// Targets that are leaving anyway or break a constraint aren't replaced
-	eligibleTargetMonitors := make([]evaluatedMonitor, 0)
-	for _, em := range targetMonitors {
-		if em.recommendedState != candidateOut &&
-			(em.currentViolation == nil || em.currentViolation.Type == violationNone) {
-			eligibleTargetMonitors = append(eligibleTargetMonitors, em)
-		}
-	}
-
+	eligibleTargetMonitors := swapTargets(targetMonitors)
 	if len(eligibleTargetMonitors) == 0 {
 		sl.log.DebugContext(ctx, "no eligible target monitors for replacement")
 		return changes
@@ -213,10 +227,8 @@ func (sl *Selector) attemptPerformanceReplacement(
 		return changes
 	}
 
-	// Process each eligible target monitor (worst first) - iterate backwards since they're sorted best first
-	for i := len(eligibleTargetMonitors) - 1; i >= 0; i-- {
-		targetMonitor := eligibleTargetMonitors[i]
-		targetIdx := i
+	for _, targetMonitor := range eligibleTargetMonitors {
+		soft := targetMonitor.recommendedState == candidateReplace
 
 		if replacements*step.swapCost >= changesRemaining {
 			sl.log.DebugContext(
@@ -227,11 +239,15 @@ func (sl *Selector) attemptPerformanceReplacement(
 			break
 		}
 
-		// Try each replacer (best first) that outperforms this target until one passes constraints
-		var swapExecuted bool
-
+		// Try each replacer (best first) until one passes constraints. A
+		// target without a violation needs one that outperforms it; a soft
+		// violator one that is healthy.
 		for idx, replacerMonitor := range eligibleReplacerMonitors {
-			if !sl.monitorOutperformsMonitor(ctx, replacerMonitor, targetMonitor) {
+			if soft {
+				if !replacerMonitor.monitor.HasMetrics || !replacerMonitor.monitor.IsHealthy {
+					continue
+				}
+			} else if !sl.monitorOutperformsMonitor(ctx, replacerMonitor, targetMonitor) {
 				// Since replacers are sorted best first, if this one doesn't outperform,
 				// none of the remaining ones will either
 				break
@@ -253,6 +269,7 @@ func (sl *Selector) attemptPerformanceReplacement(
 				slog.Int("replacer_priority", replacerMonitor.monitor.Priority),
 				slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
 				slog.Int("target_priority", targetMonitor.monitor.Priority),
+				slog.Bool("soft_violation", soft),
 				slog.String("rule", step.rule),
 			)
 
@@ -292,10 +309,10 @@ func (sl *Selector) attemptPerformanceReplacement(
 				}
 			}
 
-			// Replacing an unhealthy monitor is limited less than replacing
-			// a healthy one with a better one
+			// Replacing an unhealthy monitor or a soft violator is limited
+			// less than replacing a healthy one with a better one
 			kind := promotionPerformance
-			if !targetMonitor.monitor.IsHealthy {
+			if soft || !targetMonitor.monitor.IsHealthy {
 				kind = promotionHealth
 			}
 
@@ -320,11 +337,15 @@ func (sl *Selector) attemptPerformanceReplacement(
 
 			if promotionResult := sl.attemptPromotion(replacerReq); promotionResult.success {
 				// Both moves are valid - perform the replacement
+				demoteReason := step.swapDemoteReason
+				if soft {
+					demoteReason = "replaced: " + string(targetMonitor.currentViolation.Type)
+				}
 				changes = append(changes, statusChange{
 					monitorID:  targetMonitor.monitor.ID,
 					fromStatus: step.to,
 					toStatus:   step.from,
-					reason:     step.swapDemoteReason,
+					reason:     demoteReason,
 				})
 				changes = append(changes, statusChange{
 					monitorID:  replacerMonitor.monitor.ID,
@@ -340,12 +361,12 @@ func (sl *Selector) attemptPerformanceReplacement(
 				// Remove used replacer from eligible list to prevent double-use
 				eligibleReplacerMonitors = append(eligibleReplacerMonitors[:idx], eligibleReplacerMonitors[idx+1:]...)
 				replacements++
-				swapExecuted = true
 
 				sl.log.InfoContext(
 					ctx, "planned performance-based swap",
 					slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
 					slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
+					slog.String("reason", demoteReason),
 					slog.Int("priority_improvement", targetMonitor.monitor.Priority-replacerMonitor.monitor.Priority),
 				)
 
@@ -368,14 +389,10 @@ func (sl *Selector) attemptPerformanceReplacement(
 					slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
 					slog.Int("replacer_priority", replacerMonitor.monitor.Priority),
 					slog.Int("target_priority", targetMonitor.monitor.Priority),
+					slog.Bool("soft_violation", soft),
 				)
 				// Continue to next replacer
 			}
-		}
-
-		// If we executed a swap, remove the replaced target from eligible list
-		if swapExecuted {
-			eligibleTargetMonitors = append(eligibleTargetMonitors[:targetIdx], eligibleTargetMonitors[targetIdx+1:]...)
 		}
 	}
 

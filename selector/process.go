@@ -139,12 +139,15 @@ func (sl *Selector) applyRule1ImmediateBlocking(
 }
 
 // isMandatoryRemoval reports whether a candidateOut monitor is removed like a
-// constraint violation, not held back by the safe threshold: it has a
+// constraint violation, not held back by the safe threshold: it has a hard
 // violation, or it is active or testing and has no samples. A silent row
 // provides no monitoring, so keeping it to stay above the threshold
-// protects nothing; the per-review removal limits still apply.
+// protects nothing; the per-review removal limits still apply. A soft
+// violation doesn't count: an unhealthy or globally pending row with one is
+// held at the threshold like the same row without it.
 func isMandatoryRemoval(em evaluatedMonitor) bool {
-	if em.currentViolation != nil && em.currentViolation.Type != violationNone {
+	if em.currentViolation != nil && em.currentViolation.Type != violationNone &&
+		!em.currentViolation.Type.soft() {
 		return true
 	}
 	return !em.monitor.HasMetrics && inService(em.monitor.ServerStatus)
@@ -1030,10 +1033,13 @@ func (sl *Selector) applyStatusChange(
 
 // Helper methods for selection logic
 
+// countHealthy counts the healthy rows that stay: candidateIn, and
+// candidateReplace rows, which keep monitoring until they are replaced.
 func (sl *Selector) countHealthy(monitors []evaluatedMonitor) int {
 	count := 0
 	for _, em := range monitors {
-		if em.monitor.IsHealthy && em.recommendedState == candidateIn {
+		if em.monitor.IsHealthy &&
+			(em.recommendedState == candidateIn || em.recommendedState == candidateReplace) {
 			count++
 		}
 	}

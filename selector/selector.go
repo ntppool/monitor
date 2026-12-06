@@ -305,7 +305,8 @@ func (sl *Selector) ProcessServerSimulation(ctx context.Context, db ntpdb.Querie
 // violation (accountLimitViolations, from checkAccountConstraintsIterative)
 // comes first, then the constraints against the server (subnet, same
 // account), then network diversity, which leaves out the rows that are
-// leaving anyway. Candidate and reserve rows also get testingViolation.
+// leaving anyway. Candidate and reserve rows also get testingViolation, in
+// which rows with a soft violation hold no place.
 func (sl *Selector) evaluateMonitors(
 	monitors []monitorCandidate,
 	server *serverInfo,
@@ -340,19 +341,24 @@ func (sl *Selector) evaluateMonitors(
 		// Compute legacy recommendedState for backward compatibility
 		state := sl.determineState(&monitor, currentViolation)
 
-		em := evaluatedMonitor{
+		evaluatedMonitors = append(evaluatedMonitors, evaluatedMonitor{
 			monitor:          monitor,
 			currentViolation: currentViolation,
 			recommendedState: state,
+		})
+	}
+
+	// The trial rule judges candidate and reserve rows by what a promotion
+	// to testing would run into, the check the promotion itself makes
+	// (canPromoteToTesting), where rows with a soft violation hold no place
+	// (plannedRows).
+	others := newPlannedRows(evaluatedMonitors).others()
+	for i := range evaluatedMonitors {
+		em := &evaluatedMonitors[i]
+		if em.monitor.ServerStatus == ntpdb.ServerScoresStatusCandidate ||
+			em.monitor.ServerStatus == ntpdb.ServerScoresStatusReserve {
+			em.testingViolation = sl.checkConstraints(&em.monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, others)
 		}
-		// The trial rule judges candidate and reserve rows by what a
-		// promotion to testing would run into, the check the promotion
-		// itself makes (canPromoteToTesting).
-		if monitor.ServerStatus == ntpdb.ServerScoresStatusCandidate ||
-			monitor.ServerStatus == ntpdb.ServerScoresStatusReserve {
-			em.testingViolation = sl.checkConstraints(&monitor, server, accountLimits, ntpdb.ServerScoresStatusTesting, monitors)
-		}
-		evaluatedMonitors = append(evaluatedMonitors, em)
 	}
 
 	return evaluatedMonitors

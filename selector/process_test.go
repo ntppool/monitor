@@ -728,20 +728,22 @@ func TestSelectionRulesZeroActiveRespectsConstraints(t *testing.T) {
 	}
 }
 
-// With no active monitors, the testing row that keeps its network's place is
-// promoted to active in the review that demotes the other row of the pair:
-// the promotion sees the planned demotion.
+// With no active monitors, a testing row is promoted to active in the
+// review that demotes the other row of its network: the promotion sees the
+// planned demotion.
 func TestSelectionRulesPromotionSeesPlannedDemotion(t *testing.T) {
 	sl := &Selector{log: slog.Default()}
-	server := &serverInfo{ID: 1982}
+	server := &serverInfo{ID: 1982, AccountID: ptr(9999)}
 
-	// two testing rows in one /20; the first keeps the network's place
+	// two testing rows in one /20; the second is in the server's account,
+	// a violation Rule 2 removes at once
 	var monitors []monitorCandidate
 	for i, ip := range []string{"192.0.2.10", "192.0.2.11"} {
 		m := sampledMonitor(sl, int64(10+i), ntpdb.ServerScoresStatusTesting, true, monitorsettings.HistoricalMinForActive).monitor
 		m.IP = ip
 		monitors = append(monitors, m)
 	}
+	monitors[1].AccountID = server.AccountID
 	rows := sl.evaluateMonitors(monitors, server, nil, nil)
 
 	changes := sl.applySelectionRules(

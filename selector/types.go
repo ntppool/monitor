@@ -29,6 +29,19 @@ const (
 	violationNetworkDiversity  constraintViolationType = "network_diversity"   // Multiple monitors in same /44 or /20 network
 )
 
+// soft reports whether a violation of type t is soft: the row is in the
+// wrong place but can work, so a healthy active or testing row with it
+// stays until a swap replaces it or excess trimming takes it. A row with a
+// hard violation is removed without waiting for a replacement. A new
+// constraint picks one when it is added.
+func (t constraintViolationType) soft() bool {
+	switch t {
+	case violationLimit, violationNetworkDiversity:
+		return true
+	}
+	return false
+}
+
 // constraintViolation describes a constraint violation
 type constraintViolation struct {
 	Type    constraintViolationType

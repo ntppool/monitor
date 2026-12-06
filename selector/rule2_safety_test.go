@@ -283,8 +283,8 @@ func TestRule2MixedConstraintAndPerformance(t *testing.T) {
 	for i := 0; i < 7; i++ {
 		violation := &constraintViolation{Type: violationNone}
 		state := candidateIn
-		if i < 2 { // First 2 have constraint violations
-			violation = &constraintViolation{Type: violationLimit}
+		if i < 2 { // First 2 have hard constraint violations
+			violation = &constraintViolation{Type: violationAccount}
 			state = candidateOut
 		} else if i < 4 { // Next 2 have performance issues
 			state = candidateOut
@@ -360,7 +360,7 @@ func TestRule2MixedConstraintAndPerformance(t *testing.T) {
 	}
 }
 
-// TestRule2ConstraintViolationsAlwaysRemoved tests that constraint violations are removed even at safety threshold
+// TestRule2ConstraintViolationsAlwaysRemoved tests that hard constraint violations are removed even at safety threshold
 func TestRule2ConstraintViolationsAlwaysRemoved(t *testing.T) {
 	ctx := context.Background()
 	sl := &Selector{
@@ -373,8 +373,8 @@ func TestRule2ConstraintViolationsAlwaysRemoved(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		violation := &constraintViolation{Type: violationNone}
 		state := candidateIn
-		if i < 2 { // 2 with constraint violations
-			violation = &constraintViolation{Type: violationLimit}
+		if i < 2 { // 2 with hard constraint violations
+			violation = &constraintViolation{Type: violationAccount}
 			state = candidateOut
 		}
 		activeMonitors[i] = evaluatedMonitor{

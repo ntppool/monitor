@@ -16,16 +16,30 @@ import (
 // applySelectionRules applies each rule's changes after the rule;
 // attemptPromotion and the swaps also record theirs at once, for the checks
 // later in the same rule.
-type plannedRows []monitorCandidate
+type plannedRows struct {
+	rows []monitorCandidate
+	// noPlace holds the rows with a soft violation (candidateReplace) that
+	// no promotion has moved in this review. A promotion's diversity check
+	// leaves them out, as the review's own check leaves out rows with a
+	// violation: they stay until a swap replaces them, and the row that
+	// keeps their network's place can still be promoted.
+	noPlace map[int64]bool
+}
 
 // newPlannedRows returns the rows of evaluated as they are at the start of
 // the review.
 func newPlannedRows(evaluated []evaluatedMonitor) plannedRows {
-	rows := make(plannedRows, len(evaluated))
-	for i, em := range evaluated {
-		rows[i] = em.monitor
+	p := plannedRows{
+		rows:    make([]monitorCandidate, len(evaluated)),
+		noPlace: make(map[int64]bool),
 	}
-	return rows
+	for i, em := range evaluated {
+		p.rows[i] = em.monitor
+		if em.recommendedState == candidateReplace {
+			p.noPlace[em.monitor.ID] = true
+		}
+	}
+	return p
 }
 
 // apply records planned status changes.
@@ -37,12 +51,33 @@ func (p plannedRows) apply(changes []statusChange) {
 
 // setStatus records a planned status change of the row of monitor id.
 func (p plannedRows) setStatus(id int64, status ntpdb.ServerScoresStatus) {
-	for i := range p {
-		if p[i].ID == id {
-			p[i].ServerStatus = status
+	for i := range p.rows {
+		if p.rows[i].ID == id {
+			p.rows[i].ServerStatus = status
 			return
 		}
 	}
+}
+
+// promote records a planned promotion of the row of monitor id. From then
+// on the row holds a place in the diversity checks.
+func (p plannedRows) promote(id int64, status ntpdb.ServerScoresStatus) {
+	p.setStatus(id, status)
+	delete(p.noPlace, id)
+}
+
+// others returns the rows a promotion's diversity check counts.
+func (p plannedRows) others() []monitorCandidate {
+	if len(p.noPlace) == 0 {
+		return p.rows
+	}
+	out := make([]monitorCandidate, 0, len(p.rows))
+	for _, m := range p.rows {
+		if !p.noPlace[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // promotionRequest represents all data needed for a monitor promotion attempt
@@ -73,9 +108,9 @@ func (sl *Selector) attemptPromotion(req promotionRequest) promotionResult {
 
 	switch req.toStatus {
 	case ntpdb.ServerScoresStatusActive:
-		canPromote = sl.canPromoteToActive(req.monitor, req.server, req.workingLimits, req.planned)
+		canPromote = sl.canPromoteToActive(req.monitor, req.server, req.workingLimits, req.planned.others())
 	case ntpdb.ServerScoresStatusTesting:
-		canPromote = sl.canPromoteToTesting(req.monitor, req.server, req.workingLimits, req.planned)
+		canPromote = sl.canPromoteToTesting(req.monitor, req.server, req.workingLimits, req.planned.others())
 	default:
 		return promotionResult{success: false}
 	}
@@ -90,7 +125,7 @@ func (sl *Selector) attemptPromotion(req promotionRequest) promotionResult {
 		return promotionResult{success: false, budgetRefused: true}
 	}
 	req.budget.record(req.toStatus)
-	req.planned.setStatus(req.monitor.ID, req.toStatus)
+	req.planned.promote(req.monitor.ID, req.toStatus)
 
 	change := statusChange{
 		monitorID:  req.monitor.ID,

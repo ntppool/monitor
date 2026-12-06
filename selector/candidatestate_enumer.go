@@ -8,11 +8,11 @@ import (
 	"strings"
 )
 
-const _candidateStateName = "candidateUnknowncandidateIncandidateOutcandidateBlockcandidatePending"
+const _candidateStateName = "candidateUnknowncandidateIncandidateOutcandidateBlockcandidatePendingcandidateReplace"
 
-var _candidateStateIndex = [...]uint8{0, 16, 27, 39, 53, 69}
+var _candidateStateIndex = [...]uint8{0, 16, 27, 39, 53, 69, 85}
 
-const _candidateStateLowerName = "candidateunknowncandidateincandidateoutcandidateblockcandidatepending"
+const _candidateStateLowerName = "candidateunknowncandidateincandidateoutcandidateblockcandidatependingcandidatereplace"
 
 func (i candidateState) String() string {
 	if i >= candidateState(len(_candidateStateIndex)-1) {
@@ -25,14 +25,15 @@ func (i candidateState) String() string {
 // Re-run the stringer command to generate them again.
 func _candidateStateNoOp() {
 	var x [1]struct{}
-	_ = x[candidateUnknown-(0)]
-	_ = x[candidateIn-(1)]
-	_ = x[candidateOut-(2)]
-	_ = x[candidateBlock-(3)]
-	_ = x[candidatePending-(4)]
+	_ = x[candidateUnknown-0]
+	_ = x[candidateIn-1]
+	_ = x[candidateOut-2]
+	_ = x[candidateBlock-3]
+	_ = x[candidatePending-4]
+	_ = x[candidateReplace-5]
 }
 
-var _candidateStateValues = []candidateState{candidateUnknown, candidateIn, candidateOut, candidateBlock, candidatePending}
+var _candidateStateValues = []candidateState{candidateUnknown, candidateIn, candidateOut, candidateBlock, candidatePending, candidateReplace}
 
 var _candidateStateNameToValueMap = map[string]candidateState{
 	_candidateStateName[0:16]:       candidateUnknown,
@@ -45,6 +46,8 @@ var _candidateStateNameToValueMap = map[string]candidateState{
 	_candidateStateLowerName[39:53]: candidateBlock,
 	_candidateStateName[53:69]:      candidatePending,
 	_candidateStateLowerName[53:69]: candidatePending,
+	_candidateStateName[69:85]:      candidateReplace,
+	_candidateStateLowerName[69:85]: candidateReplace,
 }
 
 var _candidateStateNames = []string{
@@ -53,6 +56,7 @@ var _candidateStateNames = []string{
 	_candidateStateName[27:39],
 	_candidateStateName[39:53],
 	_candidateStateName[53:69],
+	_candidateStateName[69:85],
 }
 
 // candidateStateString retrieves an enum value from the enum constants string name.
