@@ -28,7 +28,7 @@ type Metrics struct {
 	ChangesApplied    prometheus.Counter
 	ChangesFailed     prometheus.Counter
 
-	// Server reviews rolled back after a deadlock or serialization failure
+	// Server reviews that failed and were rolled back
 	ReviewsFailed *prometheus.CounterVec
 
 	// Monitor pool health
@@ -95,7 +95,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		ReviewsFailed: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "selector_reviews_failed_total",
-				Help: "Total number of server reviews that failed with a deadlock or serialization failure and were rolled back, by reason (deadlock, serialization)",
+				Help: "Total number of server reviews that failed and were rolled back, by reason (deadlock, serialization, other)",
 			},
 			[]string{"reason"},
 		),

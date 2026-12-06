@@ -41,10 +41,12 @@ func nextReviewIn(o reviewOutcome, s monitorsettings.MonitorSettings) time.Durat
 }
 
 // reviewServers reviews each server in its own transaction and returns the
-// number of reviews that were committed. A review that fails with a
-// deadlock or serialization failure is rolled back, logged and scheduled
-// again after reviewRetryDelay, and the other servers are still reviewed.
-// Any other error is returned.
+// number of reviews that were committed. A review that fails is rolled
+// back, logged and scheduled again after reviewRetryDelay, and the other
+// servers are still reviewed, so one server whose review keeps failing
+// doesn't stop the reviews of the rest. The failure is counted by reason:
+// deadlock, serialization or other. A cancelled context, or an error
+// scheduling the retry, ends the run with the error.
 func (sl *Selector) reviewServers(ctx context.Context, ids []int64) (int, error) {
 	reviewed := 0
 	for _, serverID := range ids {
@@ -53,9 +55,12 @@ func (sl *Selector) reviewServers(ctx context.Context, ids []int64) (int, error)
 			reviewed++
 			continue
 		}
-		reason := retryReason(err)
-		if reason == "" || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return reviewed, err
+		}
+		reason := retryReason(err)
+		if reason == "" {
+			reason = "other"
 		}
 
 		sl.log.ErrorContext(ctx, "server review failed and was rolled back",
@@ -89,7 +94,7 @@ func (sl *Selector) reviewServer(ctx context.Context, serverID int64) (reviewOut
 }
 
 // retryReason returns "deadlock" or "serialization" for the Postgres errors
-// a later review can get past, and "" for other errors.
+// that come from concurrent transactions, and "" for other errors.
 func retryReason(err error) string {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

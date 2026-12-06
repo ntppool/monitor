@@ -203,7 +203,10 @@ the normal times, since more reviews won't help. The values are in
 `system_settings("monitors")`; a value below 1m falls back to the default.
 Deleted servers aren't reviewed.
 
-Each server is reviewed in its own transaction. A review that fails with a
-deadlock or serialization failure is rolled back and the server is reviewed
-again 1m later (`reviewRetryDelay`); `last_review` is left alone. Any other
-error in a review makes the selector exit.
+Each server is reviewed in its own transaction. A review that fails is
+rolled back, logged at ERROR and the server is reviewed again 1m later
+(`reviewRetryDelay`); `last_review` is left alone, and the other servers
+are still reviewed. `selector_reviews_failed_total` counts the failures by
+reason: `deadlock`, `serialization` or `other`. A stopped selector
+(cancelled context) or a failure to schedule the retry makes the run end
+with the error.

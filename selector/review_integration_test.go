@@ -3,6 +3,7 @@
 package selector
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -95,14 +96,45 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 		t.Errorf("next review of the other server = %v, want the usual schedule", next)
 	}
 
-	// Any other error ends the run, and the server isn't rescheduled.
-	dropTrigger()
-	dropTrigger = failStatusChanges(t, tdb, s.serverID, "check_violation")
-	if reviewed, err := sl.reviewServers(ctx, ids[:1]); err == nil || reviewed != 0 {
-		t.Errorf("reviewServers with a check violation = %d, %v; want 0 and an error", reviewed, err)
+	// Any other error from a review is handled the same way, counted with
+	// the reason "other": a server whose review keeps failing must not
+	// stop the reviews of the others.
+	for _, errcode := range []string{"lock_not_available", "query_canceled", "check_violation"} {
+		dropTrigger()
+		dropTrigger = failStatusChanges(t, tdb, s.serverID, errcode)
+		for _, id := range ids {
+			if _, err := tdb.Exec(ctx, `UPDATE servers_monitor_review SET next_review = '1970-01-01' WHERE server_id = $1`, id); err != nil {
+				t.Fatalf("reset next_review of server %d: %v", id, err)
+			}
+		}
+		other := counterValue(t, metrics.ReviewsFailed.WithLabelValues("other"))
+		before := time.Now()
+		reviewed, err := sl.reviewServers(ctx, ids)
+		if err != nil || reviewed != 1 {
+			t.Errorf("reviewServers with %s = %d, %v; want 1, nil", errcode, reviewed, err)
+		}
+		if next := nextReview(t, tdb, s.serverID); next.Before(before.Add(reviewRetryDelay)) || next.After(time.Now().Add(reviewRetryDelay)) {
+			t.Errorf("%s: next review of the failed server = %v, want %v after the review", errcode, next, reviewRetryDelay)
+		}
+		if got := counterValue(t, metrics.ReviewsFailed.WithLabelValues("other")); got != other+1 {
+			t.Errorf("%s: selector_reviews_failed_total{reason=other} = %v, want %v", errcode, got, other+1)
+		}
 	}
 	if got := counterValue(t, metrics.ReviewsFailed.WithLabelValues("deadlock")); got != 1 {
-		t.Errorf("selector_reviews_failed_total{reason=deadlock} after the check violation = %v, want 1", got)
+		t.Errorf("selector_reviews_failed_total{reason=deadlock} after the other errors = %v, want 1", got)
+	}
+
+	// A cancelled context ends the run, and the server isn't rescheduled.
+	if _, err := tdb.Exec(ctx, `UPDATE servers_monitor_review SET next_review = '1970-01-01' WHERE server_id = $1`, s.serverID); err != nil {
+		t.Fatalf("reset next_review: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if reviewed, err := sl.reviewServers(cancelled, ids[:1]); err == nil || reviewed != 0 {
+		t.Errorf("reviewServers with a cancelled context = %d, %v; want 0 and an error", reviewed, err)
+	}
+	if next := nextReview(t, tdb, s.serverID); next.After(time.Now()) {
+		t.Errorf("next review after a cancelled context = %v, want the old one", next)
 	}
 
 	// Without the trigger the next review makes the change.
