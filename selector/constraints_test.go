@@ -702,3 +702,47 @@ func TestCheckNetworkDiversityIterative(t *testing.T) {
 		})
 	}
 }
+
+// A row that leaves anyway holds no place in its diversity network, so a
+// healthy row beside it isn't flagged for it.
+func TestLeavesAnyway(t *testing.T) {
+	const (
+		active    = ntpdb.ServerScoresStatusActive
+		testing_  = ntpdb.ServerScoresStatusTesting
+		candidate = ntpdb.ServerScoresStatusCandidate
+	)
+	row := func(status ntpdb.ServerScoresStatus, opts ...func(*monitorCandidate)) monitorCandidate {
+		m := monitorCandidate{ID: 10, ServerStatus: status, GlobalStatus: ntpdb.MonitorsStatusActive, HasMetrics: true, IsHealthy: true}
+		for _, o := range opts {
+			o(&m)
+		}
+		return m
+	}
+	unhealthy := func(m *monitorCandidate) { m.IsHealthy = false }
+	noSamples := func(m *monitorCandidate) { m.HasMetrics, m.IsHealthy = false, false }
+	paused := func(m *monitorCandidate) { m.GlobalStatus = ntpdb.MonitorsStatusPaused }
+	none := &constraintViolation{Type: violationNone}
+
+	tests := []struct {
+		name      string
+		monitor   monitorCandidate
+		violation *constraintViolation
+		want      bool
+	}{
+		{"healthy active row stays", row(active), none, false},
+		{"healthy testing row stays", row(testing_), none, false},
+		{"unhealthy active row leaves", row(active, unhealthy), none, true},
+		{"unhealthy testing row leaves", row(testing_, unhealthy), none, true},
+		{"row without samples leaves", row(active, noSamples), none, true},
+		{"globally paused monitor leaves", row(testing_, paused), none, true},
+		{"row with a violation leaves", row(active), &constraintViolation{Type: violationLimit}, true},
+		{"candidate is not in service", row(candidate, unhealthy), none, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := leavesAnyway(tt.monitor, tt.violation); got != tt.want {
+				t.Errorf("leavesAnyway = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

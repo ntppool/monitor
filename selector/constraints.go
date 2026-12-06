@@ -639,7 +639,10 @@ func (sl *Selector) checkConstraintResolution(
 
 // leavesAnyway reports whether an active or testing row is on its way out
 // whatever network diversity says: its monitor isn't globally active or
-// testing, it breaks another constraint (violation), or it has no samples.
+// testing, it breaks another constraint (violation), it has no samples, or
+// it is unhealthy. Rule 2 may hold an unhealthy row at its safe threshold,
+// but the row still holds no place in its network: a healthy row beside it
+// isn't flagged for it.
 // A row over its account limit counts as leaving although it stays until a
 // swap replaces it (candidateReplace): the limit already moves it out, so
 // it doesn't also flag the row that shares its network.
@@ -653,7 +656,7 @@ func leavesAnyway(monitor monitorCandidate, violation *constraintViolation) bool
 	if violation != nil && violation.Type != violationNone {
 		return true
 	}
-	return !monitor.HasMetrics
+	return !monitor.HasMetrics || !monitor.IsHealthy
 }
 
 // checkNetworkDiversityIterative finds the active and testing rows that share

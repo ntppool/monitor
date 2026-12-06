@@ -109,6 +109,14 @@ monitor are removed by Rule 2 whatever their violation. A soft violation
 doesn't make that removal ignore the safe threshold (target - 2 for
 active, 3 for testing); a hard one or missing samples does.
 
+The review's diversity check leaves out the rows that are leaving anyway
+(`leavesAnyway`): rows of a monitor that isn't globally active or
+testing, rows with another violation, rows without samples and unhealthy
+rows. Such a row keeps no network place, so a healthy row beside it has
+no violation, also while Rule 2 holds the unhealthy row at the safe
+threshold. A promotion's check still counts it, so nothing is promoted
+into its network while it is active or testing.
+
 ## Reserve Tier and Candidate Trials
 
 A server keeps `candidate_pool` candidates (default 30) plus the ones on

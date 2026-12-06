@@ -185,19 +185,83 @@ func TestSelectionRulesSoftViolations(t *testing.T) {
 			want: map[int64]ntpdb.ServerScoresStatus{10: active},
 		},
 		{
-			// Rule 2 demotes 10, which keeps the /20's place over 11, so
-			// 11 holds the place again: 60 doesn't fill a slot beside
-			// it, it replaces it
-			name: "soft row counts again once the row keeping its place leaves",
+			// Rule 2 demotes the unhealthy 10, which holds no place in its
+			// /20; 11 keeps the place with no violation, and 60 from
+			// another /20 fills the slot 10 leaves
+			name: "unhealthy testing row leaves, the healthy row in its /20 stays",
 			rows: slices.Concat(softRows(1, 8, active, forActive),
 				[]softRow{
+					{id: 11, status: testing_, count: forTesting, ip: "192.0.2.11"},
 					{id: 10, status: testing_, count: forTesting, unhealthy: true, ip: "192.0.2.10"},
+				},
+				softRows(12, 15, testing_, forTesting),
+				[]softRow{{id: 60, status: candidate, count: forTesting, ip: "198.19.0.10"}}),
+			want:    map[int64]ntpdb.ServerScoresStatus{10: candidate, 60: testing_},
+			reasons: map[int64]string{10: "gradual removal (health or constraints)"},
+		},
+		{
+			// as above, with 60 in the /20 that 11 holds: no fill, and 11
+			// has no violation to be swapped for
+			name: "no fill into the /20 a healthy row holds after an unhealthy one leaves",
+			rows: slices.Concat(softRows(1, 8, active, forActive),
+				[]softRow{
+					{id: 11, status: testing_, count: forTesting, ip: "192.0.2.11"},
+					{id: 10, status: testing_, count: forTesting, unhealthy: true, ip: "192.0.2.10"},
+				},
+				softRows(12, 15, testing_, forTesting),
+				[]softRow{{id: 60, status: candidate, count: forTesting, ip: "192.0.2.12"}}),
+			want:    map[int64]ntpdb.ServerScoresStatus{10: candidate},
+			reasons: map[int64]string{10: "gradual removal (health or constraints)"},
+		},
+		{
+			// 7 is unhealthy and leaves, so it holds no place in its /20:
+			// 10 beside it isn't a soft violator, and no swap takes it
+			name: "unhealthy active row holds no place over a healthy testing row",
+			rows: slices.Concat(softRows(1, 7, active, forActive),
+				[]softRow{
+					{id: 7, status: active, count: forActive, unhealthy: true, ip: "192.0.2.10"},
+					{id: 10, status: testing_, count: forTesting, ip: "192.0.2.11"},
+				},
+				softRows(11, 15, testing_, forTesting),
+				[]softRow{{id: 60, status: candidate, count: forTesting}}),
+			want:    map[int64]ntpdb.ServerScoresStatus{7: testing_},
+			reasons: map[int64]string{7: "gradual removal (health or constraints)"},
+		},
+		{
+			// The server is unreachable from most monitors: Rule 2 holds the
+			// unhealthy rows at the safe thresholds (5 active, 3 testing).
+			// They hold no place in their /20, so 13 beside 2 isn't a soft
+			// violator; but a promotion still counts them, so 60 isn't
+			// promoted into the /20 of 1, and 61 from another /20 is
+			name: "unhealthy rows held at the safe threshold",
+			rows: slices.Concat(
+				[]softRow{
+					{id: 1, status: active, count: forActive, unhealthy: true, ip: "192.0.2.10"},
+					{id: 2, status: active, count: forActive, unhealthy: true, ip: "198.19.0.10"},
+					{id: 3, status: active, count: forActive, unhealthy: true},
+					{id: 4, status: active, count: forActive, unhealthy: true},
+					{id: 5, status: active, count: forActive, unhealthy: true},
+					{id: 13, status: testing_, count: forTesting, ip: "198.19.0.11"},
+					{id: 10, status: testing_, count: forTesting, unhealthy: true},
+					{id: 11, status: testing_, count: forTesting, unhealthy: true},
+					{id: 60, status: candidate, count: forTesting, ip: "192.0.2.11"},
+					{id: 61, status: candidate, count: forTesting},
+				}),
+			want:    map[int64]ntpdb.ServerScoresStatus{61: testing_},
+			reasons: map[int64]string{61: "candidate to testing"},
+		},
+		{
+			// 10 keeps the place of its /20 over 11; a candidate in that
+			// /20 doesn't replace 11, it would be a soft violator itself
+			name: "soft diversity violator isn't swapped for a row in its own /20",
+			rows: slices.Concat(softRows(1, 8, active, forActive),
+				[]softRow{
+					{id: 10, status: testing_, count: forTesting, ip: "192.0.2.10"},
 					{id: 11, status: testing_, count: forTesting, ip: "192.0.2.11"},
 				},
 				softRows(12, 15, testing_, forTesting),
 				[]softRow{{id: 60, status: candidate, count: forTesting, ip: "192.0.2.12"}}),
-			want:    map[int64]ntpdb.ServerScoresStatus{10: candidate, 11: candidate, 60: testing_},
-			reasons: map[int64]string{11: "replaced: network_diversity"},
+			want: map[int64]ntpdb.ServerScoresStatus{},
 		},
 		{
 			// Rule 1.5 demotes 3, the limit violator, to testing; 60 in
@@ -284,6 +348,48 @@ func TestSelectionRulesSoftViolations(t *testing.T) {
 				if reasons[id] != want {
 					t.Errorf("monitor %d reason %q, want %q", id, reasons[id], want)
 				}
+			}
+		})
+	}
+}
+
+// A soft row holds no place while another row in its network does, and
+// counts again once that row leaves in the planned statuses.
+func TestPlannedRowsOthers(t *testing.T) {
+	const (
+		testing_  = ntpdb.ServerScoresStatusTesting
+		candidate = ntpdb.ServerScoresStatusCandidate
+	)
+	keeper := evaluatedMonitor{
+		monitor:          monitorCandidate{ID: 10, ServerStatus: testing_, IP: "192.0.2.10"},
+		recommendedState: candidateIn,
+	}
+	soft := evaluatedMonitor{
+		monitor:          monitorCandidate{ID: 11, ServerStatus: testing_, IP: "192.0.2.11"},
+		recommendedState: candidateReplace,
+	}
+	ids := func(rows []monitorCandidate) []int64 {
+		var out []int64
+		for _, m := range rows {
+			out = append(out, m.ID)
+		}
+		return out
+	}
+
+	tests := []struct {
+		name    string
+		changes []statusChange
+		want    []int64
+	}{
+		{"keeper holds the place", nil, []int64{10}},
+		{"soft row counts again once the keeper leaves", []statusChange{{monitorID: 10, toStatus: candidate}}, []int64{10, 11}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newPlannedRows([]evaluatedMonitor{keeper, soft})
+			p.apply(tt.changes)
+			if got := ids(p.others()); !slices.Equal(got, tt.want) {
+				t.Errorf("others = %v, want %v", got, tt.want)
 			}
 		})
 	}
