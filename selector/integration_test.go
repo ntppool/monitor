@@ -1469,3 +1469,70 @@ func TestReviewPausesSameAccountCandidate(t *testing.T) {
 		t.Errorf("moves to reserve = %d, want 0", toReserve)
 	}
 }
+
+// A silent row (no samples, priority 0) doesn't count as the best row of
+// its account: it leaves anyway, so it isn't counted against the account
+// limit and the two healthy rows of the account stay without a violation.
+// Before, the healthy row ranked worst got a limit violation.
+func TestReviewSilentRowNotCountedInAccountLimit(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	s := newReviewScenario(t, tdb, 94400)
+	defer s.cleanup()
+
+	const (
+		accountID = 94450
+		betterID  = 94451
+		worseID   = 94452
+		silentID  = 94453
+	)
+	// 4 of the scenario's active rows and the account's 3: 7, the target
+	if _, err := tdb.Exec(tdb.Context(), `DELETE FROM server_scores WHERE server_id = $1 AND monitor_id IN ($2, $3)`,
+		s.serverID, s.serverID+5, s.serverID+6); err != nil {
+		t.Fatalf("delete rows: %v", err)
+	}
+	s.factory.CreateTestAccount(t, accountID, "limit-account")
+	for _, m := range []struct {
+		id  int64
+		ip  string
+		rtt int32
+	}{{betterID, "192.0.2.10", 16000}, {worseID, "198.19.0.10", 20000}, {silentID, "203.0.113.10", 0}} {
+		s.factory.CreateTestMonitor(t, m.id, fmt.Sprintf("monitor-%d.test", m.id), accountID, m.ip, "active")
+		s.factory.CreateTestServerScore(t, s.serverID, m.id, "active", 20)
+		if m.rtt == 0 {
+			continue
+		}
+		for i := range 12 {
+			s.factory.CreateTestLogScore(t, s.serverID, m.id, 20, 1, &m.rtt, s.now.Add(-time.Duration(i)*time.Hour))
+		}
+	}
+	s.clearStatusLog()
+
+	reviewServer(t, tdb, s.serverID)
+
+	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
+		betterID: ntpdb.ServerScoresStatusActive,
+		worseID:  ntpdb.ServerScoresStatusActive,
+	})
+	for _, id := range []int64{betterID, worseID} {
+		var got *string
+		if err := tdb.QueryRow(tdb.Context(), `
+			SELECT constraint_violation_type FROM server_scores
+			 WHERE server_id = $1 AND monitor_id = $2`, s.serverID, id).Scan(&got); err != nil {
+			t.Fatalf("read violation of monitor %d: %v", id, err)
+		}
+		if got != nil {
+			t.Errorf("monitor %d violation = %q, want none", id, *got)
+		}
+	}
+	var silentStatus ntpdb.ServerScoresStatus
+	if err := tdb.QueryRow(tdb.Context(), `
+		SELECT status FROM server_scores WHERE server_id = $1 AND monitor_id = $2`,
+		s.serverID, silentID).Scan(&silentStatus); err != nil {
+		t.Fatalf("read status of the silent row: %v", err)
+	}
+	if silentStatus == ntpdb.ServerScoresStatusActive {
+		t.Errorf("silent row is still active")
+	}
+}

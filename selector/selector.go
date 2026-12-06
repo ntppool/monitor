@@ -409,16 +409,16 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 	// Step 3: Build account limits from assigned monitors (still needed for promotion logic)
 	accountLimits := sl.buildAccountLimitsFromMonitors(assignedMonitors)
 
-	// Step 4: Use iterative constraint checking for account limits
-	// This identifies which specific monitors exceed the per-category limits
-	accountLimitViolations := sl.checkAccountConstraintsIterative(assignedMonitors, server)
-
-	// Step 5: Evaluate all monitors against constraints
 	monitors := make([]monitorCandidate, len(assignedMonitors))
 	for i, row := range assignedMonitors {
 		monitors[i] = convertMonitorPriorityToCandidate(row)
 	}
 
+	// Step 4: Find the rows over their account limit, leaving out the rows
+	// that leave anyway
+	accountLimitViolations := sl.checkAccountConstraintsIterative(assignedMonitors, sl.leavingBeforeLimits(monitors, server))
+
+	// Step 5: Evaluate all monitors against constraints
 	evaluatedMonitors := sl.evaluateMonitors(monitors, server, accountLimits, accountLimitViolations)
 
 	// Step 6: Apply selection rules, limited by the promotions of the last

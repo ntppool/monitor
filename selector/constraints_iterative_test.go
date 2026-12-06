@@ -10,7 +10,6 @@ import (
 
 func TestCheckAccountConstraintsIterative(t *testing.T) {
 	sl := &Selector{}
-	server := &serverInfo{ID: 1982, AccountID: nil}
 
 	// Helper to create account flags JSON
 	createAccountFlags := func(limit int) *json.RawMessage {
@@ -31,12 +30,60 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 		}
 	}
 
+	// sampled gives a row samples and marks it healthy, as GetMonitorPriority
+	// does for a row that reports
+	sampled := func(row ntpdb.GetMonitorPriorityRow) ntpdb.GetMonitorPriorityRow {
+		row.Count = 12
+		row.Healthy = true
+		return row
+	}
+
 	tests := []struct {
 		name                string
 		monitors            []ntpdb.GetMonitorPriorityRow
+		leaving             []int64        // rows that leave anyway (see leavesAnyway)
 		expectedViolations  map[int64]bool // monitor ID -> should have violation
 		expectedViolationID []int64        // monitors that should have violations
 	}{
+		{
+			// 3 has no samples, so its priority is 0; it leaves anyway
+			// and doesn't count, so 1 and 2 are within the limit
+			name: "silent_row_leaving_is_not_counted",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 30, 2)),
+				createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 0, 2),
+			},
+			leaving: []int64{3},
+			expectedViolations: map[int64]bool{
+				1: false, 2: false, 3: false,
+			},
+		},
+		{
+			// ranked as GetMonitorPriority ranks: rows with samples, then
+			// healthy rows, before priority; so the row without samples
+			// (priority 0) is the worst, not the best
+			name: "row_without_samples_ranks_last",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 30, 2)),
+				createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 0, 2),
+			},
+			expectedViolations: map[int64]bool{
+				1: false, 2: false, 3: true,
+			},
+		},
+		{
+			name: "equal_priority_lower_id_wins",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+				sampled(createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+			},
+			expectedViolations: map[int64]bool{
+				1: false, 2: false, 3: true,
+			},
+		},
 		{
 			name: "no_violations_under_limit",
 			monitors: []ntpdb.GetMonitorPriorityRow{
@@ -121,7 +168,11 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := sl.checkAccountConstraintsIterative(tt.monitors, server)
+			leaving := map[int64]bool{}
+			for _, id := range tt.leaving {
+				leaving[id] = true
+			}
+			violations := sl.checkAccountConstraintsIterative(tt.monitors, leaving)
 
 			// Check that expected violations match
 			for monitorID, shouldHaveViolation := range tt.expectedViolations {
@@ -149,7 +200,6 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 
 func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 	sl := &Selector{}
-	server := &serverInfo{ID: 1982, AccountID: nil}
 
 	// Helper to create account flags JSON
 	createAccountFlags := func(limit int) *json.RawMessage {
@@ -160,7 +210,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 	}
 
 	t.Run("empty_monitors_list", func(t *testing.T) {
-		violations := sl.checkAccountConstraintsIterative([]ntpdb.GetMonitorPriorityRow{}, server)
+		violations := sl.checkAccountConstraintsIterative([]ntpdb.GetMonitorPriorityRow{}, nil)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for empty list, got %d", len(violations))
 		}
@@ -176,7 +226,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    createAccountFlags(2),
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors, server)
+		violations := sl.checkAccountConstraintsIterative(monitors, nil)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for monitors without accounts, got %d", len(violations))
 		}
@@ -192,7 +242,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    createAccountFlags(2),
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors, server)
+		violations := sl.checkAccountConstraintsIterative(monitors, nil)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for candidate monitors, got %d", len(violations))
 		}
@@ -222,7 +272,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    nil, // no flags
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors, server)
+		violations := sl.checkAccountConstraintsIterative(monitors, nil)
 
 		// Should use default limit of 2, so monitor 3 (worst) should be flagged
 		if len(violations) != 1 {

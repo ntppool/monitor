@@ -1,9 +1,11 @@
 package selector
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	"go.ntppool.org/monitor/ntpdb"
@@ -363,22 +365,20 @@ func (sl *Selector) buildAccountLimitsFromMonitors(monitors []ntpdb.GetMonitorPr
 	return limits
 }
 
-// checkAccountConstraintsIterative performs iterative per-category account constraint checking
-// This determines which specific monitors exceed the account limits by sorting them by priority
-// and only flagging the worst-performing monitors that exceed the per-category limits.
+// checkAccountConstraintsIterative finds the active and testing rows over
+// their account's per-server limit: X active and X+1 testing rows per
+// account. Rows in leaving (see leavingBeforeLimits) are on their way out
+// whatever the limit says, so they are neither counted nor flagged. The
+// rest are ranked as GetMonitorPriority ranks them (rows with samples,
+// healthy rows, priority, monitor id), and the worst rows over the limit
+// get violationLimit.
 func (sl *Selector) checkAccountConstraintsIterative(
 	monitors []ntpdb.GetMonitorPriorityRow,
-	server *serverInfo,
+	leaving map[int64]bool,
 ) map[int64]*constraintViolation {
 	violations := make(map[int64]*constraintViolation)
 
-	// Group monitors by account and category
-	type monitorInfo struct {
-		row      ntpdb.GetMonitorPriorityRow
-		priority int32
-	}
-
-	accountGroups := make(map[int64]map[ntpdb.ServerScoresStatus][]monitorInfo)
+	accountGroups := make(map[int64]map[ntpdb.ServerScoresStatus][]ntpdb.GetMonitorPriorityRow)
 
 	for _, monitor := range monitors {
 		// Skip monitors without accounts
@@ -393,17 +393,16 @@ func (sl *Selector) checkAccountConstraintsIterative(
 		if status != ntpdb.ServerScoresStatusActive && status != ntpdb.ServerScoresStatusTesting {
 			continue
 		}
+		if leaving[monitor.ID] {
+			continue
+		}
 
 		// Initialize account group if needed
 		if accountGroups[accountID] == nil {
-			accountGroups[accountID] = make(map[ntpdb.ServerScoresStatus][]monitorInfo)
+			accountGroups[accountID] = make(map[ntpdb.ServerScoresStatus][]ntpdb.GetMonitorPriorityRow)
 		}
 
-		// Add monitor to appropriate category
-		accountGroups[accountID][status] = append(accountGroups[accountID][status], monitorInfo{
-			row:      monitor,
-			priority: monitor.MonitorPriority,
-		})
+		accountGroups[accountID][status] = append(accountGroups[accountID][status], monitor)
 	}
 
 	// Check each account's limits per category
@@ -414,8 +413,8 @@ func (sl *Selector) checkAccountConstraintsIterative(
 		// Find a monitor from this account to get the flags
 		for _, statusList := range statusGroups {
 			if len(statusList) > 0 {
-				monitor := statusList[0].row
-				if monitor.AccountID.Valid && monitor.AccountID.Int64 == accountID && monitor.AccountFlags != nil {
+				monitor := statusList[0]
+				if monitor.AccountFlags != nil {
 					var flags accountFlags
 					if err := json.Unmarshal(*monitor.AccountFlags, &flags); err == nil && flags.MonitorsPerServerLimit > 0 {
 						accountLimit = flags.MonitorsPerServerLimit
@@ -437,44 +436,75 @@ func (sl *Selector) checkAccountConstraintsIterative(
 				continue // Skip other statuses
 			}
 
-			// If we're over the limit, flag the worst performers
-			if len(monitorList) > categoryLimit {
-				// Sort by priority (worst priority = highest number = worst performance)
-				// We want to flag the worst performers first
-				for i := 0; i < len(monitorList)-1; i++ {
-					for j := i + 1; j < len(monitorList); j++ {
-						if monitorList[i].priority < monitorList[j].priority {
-							monitorList[i], monitorList[j] = monitorList[j], monitorList[i]
-						}
-					}
+			if len(monitorList) <= categoryLimit {
+				continue
+			}
+
+			// Best first, as GetMonitorPriority orders the rows; the
+			// stable sort keeps the query's order for its other keys
+			slices.SortStableFunc(monitorList, comparePriorityRows)
+
+			// Flag the rows over the limit, worst first
+			for _, row := range monitorList[categoryLimit:] {
+				violation := &constraintViolation{
+					Type:    violationLimit,
+					Details: fmt.Sprintf("account %d exceeds %s limit (%d/%d)", accountID, status, len(monitorList), categoryLimit),
 				}
 
-				// Flag the excess monitors (worst performers)
-				excess := len(monitorList) - categoryLimit
-				for i := 0; i < excess; i++ {
-					monitorID := monitorList[i].row.ID
-
-					violation := &constraintViolation{
-						Type:    violationLimit,
-						Details: fmt.Sprintf("account %d exceeds %s limit (%d/%d)", accountID, status, len(monitorList), categoryLimit),
-					}
-
-					// Preserve existing violation timestamp if it exists
-					if monitorList[i].row.ConstraintViolationType.Valid &&
-						monitorList[i].row.ConstraintViolationType.String == string(violationLimit) &&
-						monitorList[i].row.ConstraintViolationSince.Valid {
-						violation.Since = monitorList[i].row.ConstraintViolationSince.Time
-					} else {
-						violation.Since = time.Now()
-					}
-
-					violations[monitorID] = violation
+				// Preserve existing violation timestamp if it exists
+				if row.ConstraintViolationType.Valid &&
+					row.ConstraintViolationType.String == string(violationLimit) &&
+					row.ConstraintViolationSince.Valid {
+					violation.Since = row.ConstraintViolationSince.Time
+				} else {
+					violation.Since = time.Now()
 				}
+
+				violations[row.ID] = violation
 			}
 		}
 	}
 
 	return violations
+}
+
+// comparePriorityRows orders rows as GetMonitorPriority does, best first:
+// rows with samples, healthy rows, lower priority, lower monitor id.
+func comparePriorityRows(a, b ntpdb.GetMonitorPriorityRow) int {
+	if c := cmp.Compare(boolRank(a.Count > 0), boolRank(b.Count > 0)); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(boolRank(a.Healthy), boolRank(b.Healthy)); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.MonitorPriority, b.MonitorPriority); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
+// boolRank ranks true before false.
+func boolRank(b bool) int {
+	if b {
+		return 0
+	}
+	return 1
+}
+
+// leavingBeforeLimits returns the active and testing rows that leave
+// whatever their account limit says: rows of a monitor that isn't
+// globally active or testing, rows with a hard violation (same subnet or
+// account as the server), and rows without samples or unhealthy (see
+// leavesAnyway). checkAccountConstraintsIterative leaves them out, so a
+// silent row doesn't push a healthy one over the limit.
+func (sl *Selector) leavingBeforeLimits(monitors []monitorCandidate, server *serverInfo) map[int64]bool {
+	leaving := make(map[int64]bool)
+	for i := range monitors {
+		if leavesAnyway(monitors[i], sl.checkNonAccountConstraints(&monitors[i], server)) {
+			leaving[monitors[i].ID] = true
+		}
+	}
+	return leaving
 }
 
 // checkNonAccountConstraints checks a row against the server: same subnet
