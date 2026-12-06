@@ -4,6 +4,7 @@ package selector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -61,9 +62,12 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 	sl.metrics = metrics
 
 	before := time.Now()
+	// The other server is reviewed, and the failed review is returned as
+	// an error after it, so a one-shot run fails.
 	reviewed, err := sl.reviewServers(ctx, ids)
-	if err != nil {
-		t.Fatalf("reviewServers: %v", err)
+	var failed *reviewsFailedError
+	if !errors.As(err, &failed) || len(failed.errs) != 1 {
+		t.Errorf("reviewServers error = %v, want one failed review", err)
 	}
 	if reviewed != 1 {
 		t.Errorf("reviewServers reviewed %d servers, want 1", reviewed)
@@ -110,8 +114,9 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 		other := counterValue(t, metrics.ReviewsFailed.WithLabelValues("other"))
 		before := time.Now()
 		reviewed, err := sl.reviewServers(ctx, ids)
-		if err != nil || reviewed != 1 {
-			t.Errorf("reviewServers with %s = %d, %v; want 1, nil", errcode, reviewed, err)
+		var failed *reviewsFailedError
+		if !errors.As(err, &failed) || len(failed.errs) != 1 || reviewed != 1 {
+			t.Errorf("reviewServers with %s = %d, %v; want 1 and one failed review", errcode, reviewed, err)
 		}
 		if next := nextReview(t, tdb, s.serverID); next.Before(before.Add(reviewRetryDelay)) || next.After(time.Now().Add(reviewRetryDelay)) {
 			t.Errorf("%s: next review of the failed server = %v, want %v after the review", errcode, next, reviewRetryDelay)
@@ -130,8 +135,9 @@ func TestReviewServersSurvivesDeadlock(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if reviewed, err := sl.reviewServers(cancelled, ids[:1]); err == nil || reviewed != 0 {
-		t.Errorf("reviewServers with a cancelled context = %d, %v; want 0 and an error", reviewed, err)
+	reviewed, err = sl.reviewServers(cancelled, ids[:1])
+	if err == nil || errors.As(err, &failed) || reviewed != 0 {
+		t.Errorf("reviewServers with a cancelled context = %d, %v; want 0 and the context error", reviewed, err)
 	}
 	if next := nextReview(t, tdb, s.serverID); next.After(time.Now()) {
 		t.Errorf("next review after a cancelled context = %v, want the old one", next)

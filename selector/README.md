@@ -207,6 +207,8 @@ Each server is reviewed in its own transaction. A review that fails is
 rolled back, logged at ERROR and the server is reviewed again 1m later
 (`reviewRetryDelay`); `last_review` is left alone, and the other servers
 are still reviewed. `selector_reviews_failed_total` counts the failures by
-reason: `deadlock`, `serialization` or `other`. A stopped selector
-(cancelled context) or a failure to schedule the retry makes the run end
-with the error.
+reason: `deadlock`, `serialization` or `other`. Once every due server was
+tried, a run with failed reviews returns them as an error: `selector
+server` carries on (each failure is already logged), and `selector once`
+exits with the error. A stopped selector (cancelled context) or a
+failure to schedule the retry ends the run at once with the error.

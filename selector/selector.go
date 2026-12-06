@@ -175,11 +175,11 @@ func run(ctx context.Context, configFile string, continuous bool, metricsPort in
 	for {
 
 		count, err := sl.Run()
-		if err != nil {
-			return err
-		}
 		if count > 0 || !continuous {
 			log.InfoContext(ctx, "processed servers", "count", count)
+		}
+		if err := runLoopErr(err, continuous); err != nil {
+			return err
 		}
 		if !continuous {
 			break

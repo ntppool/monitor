@@ -40,15 +40,31 @@ func nextReviewIn(o reviewOutcome, s monitorsettings.MonitorSettings) time.Durat
 	}
 }
 
+// reviewsFailedError holds the errors of the server reviews that failed and
+// were scheduled for a retry, in a run where the other servers were still
+// reviewed.
+type reviewsFailedError struct {
+	errs []error
+}
+
+func (e *reviewsFailedError) Error() string {
+	return fmt.Sprintf("%d server reviews failed and were scheduled for a retry: %v", len(e.errs), errors.Join(e.errs...))
+}
+
+func (e *reviewsFailedError) Unwrap() []error { return e.errs }
+
 // reviewServers reviews each server in its own transaction and returns the
 // number of reviews that were committed. A review that fails is rolled
 // back, logged and scheduled again after reviewRetryDelay, and the other
 // servers are still reviewed, so one server whose review keeps failing
 // doesn't stop the reviews of the rest. The failure is counted by reason:
-// deadlock, serialization or other. A cancelled context, or an error
-// scheduling the retry, ends the run with the error.
+// deadlock, serialization or other. Once every server was tried, the
+// failed reviews are returned as a *reviewsFailedError. A cancelled
+// context, or an error scheduling the retry, ends the run at once with the
+// error.
 func (sl *Selector) reviewServers(ctx context.Context, ids []int64) (int, error) {
 	reviewed := 0
+	var failed []error
 	for _, serverID := range ids {
 		_, err := sl.reviewServer(ctx, serverID)
 		if err == nil {
@@ -74,8 +90,24 @@ func (sl *Selector) reviewServers(ctx context.Context, ids []int64) (int, error)
 		if err := sl.scheduleRetry(ctx, serverID); err != nil {
 			return reviewed, err
 		}
+		failed = append(failed, err)
+	}
+	if len(failed) > 0 {
+		return reviewed, &reviewsFailedError{errs: failed}
 	}
 	return reviewed, nil
+}
+
+// runLoopErr returns the error that ends the selector after a Run that
+// returned err. Failed reviews were scheduled for a retry and logged, so a
+// continuous selector carries on; a one-shot run returns them and exits
+// with an error. Any other error ends both.
+func runLoopErr(err error, continuous bool) error {
+	var failed *reviewsFailedError
+	if continuous && errors.As(err, &failed) {
+		return nil
+	}
+	return err
 }
 
 // reviewServer reviews one server and schedules its next review in one

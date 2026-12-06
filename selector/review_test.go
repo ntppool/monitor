@@ -55,3 +55,32 @@ func TestRetryReason(t *testing.T) {
 		})
 	}
 }
+
+// Failed reviews end a one-shot run with an error and are left behind by a
+// continuous one; any other error ends both.
+func TestRunLoopErr(t *testing.T) {
+	failed := &reviewsFailedError{errs: []error{errors.New("review server 1: bad query")}}
+	other := errors.New("get servers to review: conn closed")
+
+	tests := []struct {
+		name       string
+		err        error
+		continuous bool
+		want       error
+	}{
+		{"no error, one-shot", nil, false, nil},
+		{"no error, continuous", nil, true, nil},
+		{"failed reviews, one-shot", failed, false, failed},
+		{"failed reviews, continuous", failed, true, nil},
+		{"wrapped failed reviews, continuous", fmt.Errorf("run: %w", failed), true, nil},
+		{"other error, one-shot", other, false, other},
+		{"other error, continuous", other, true, other},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := runLoopErr(tt.err, tt.continuous); got != tt.want {
+				t.Errorf("runLoopErr(%v, %v) = %v, want %v", tt.err, tt.continuous, got, tt.want)
+			}
+		})
+	}
+}
