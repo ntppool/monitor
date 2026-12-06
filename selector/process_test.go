@@ -761,3 +761,47 @@ func TestSelectionRulesPromotionSeesPlannedDemotion(t *testing.T) {
 		t.Errorf("changes to %v, want %v; changes: %+v", got, want, changes)
 	}
 }
+
+// A candidate Rule 5 promotes to testing to fill free slots is not used
+// again to replace a testing monitor in the same review. Seen on server
+// 3050: with no active monitors two candidates were promoted, then each
+// swapped out a testing monitor, and testing stayed at 5.
+func TestSelectionRulesFillPromotionNotReusedAsReplacer(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	// No active rows. Five testing rows with too few samples for active,
+	// and two candidates that outperform all of them (lower priority is
+	// better; sampledMonitor uses the id as priority).
+	var rows []evaluatedMonitor
+	for id := int64(50); id < 55; id++ {
+		rows = append(rows, sampledMonitor(sl, id, ntpdb.ServerScoresStatusTesting, true, 20))
+	}
+	for _, id := range []int64{10, 11} {
+		rows = append(rows, sampledMonitor(sl, id, ntpdb.ServerScoresStatusCandidate, true, 20))
+	}
+
+	changes := sl.applySelectionRules(
+		context.Background(), rows, &serverInfo{ID: 3050}, accountLimitsFor(rows),
+		sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows),
+	)
+
+	seen := map[int64]int{}
+	final := map[int64]ntpdb.ServerScoresStatus{}
+	for _, c := range changes {
+		seen[c.monitorID]++
+		final[c.monitorID] = c.toStatus
+	}
+	for id, n := range seen {
+		if n > 1 {
+			t.Errorf("monitor %d changed %d times in one review; changes: %+v", id, n, changes)
+		}
+	}
+
+	want := map[int64]ntpdb.ServerScoresStatus{
+		10: ntpdb.ServerScoresStatusTesting,
+		11: ntpdb.ServerScoresStatusTesting,
+	}
+	if !maps.Equal(final, want) {
+		t.Errorf("changes to %v, want %v; changes: %+v", final, want, changes)
+	}
+}

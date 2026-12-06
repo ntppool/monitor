@@ -16,14 +16,6 @@ const (
 	BootstrapModeLimit         = 4 // If active monitors <= this, add new ones faster (bootstrap mode)
 )
 
-// replacementType defines the type of performance-based replacement
-type replacementType int8
-
-const (
-	candidateToTesting replacementType = iota // Rule 5: candidates replace testing monitors
-	testingToActive                           // Rule 3: testing monitors replace active monitors
-)
-
 // statusChange represents a planned status transition
 type statusChange struct {
 	monitorID  int64
@@ -379,89 +371,26 @@ func (sl *Selector) applyRule3TestingToActivePromotion(
 	workingActiveCount int,
 	workingTestingCount int,
 ) ruleResult {
-	var changes []statusChange
-	changesRemaining := selCtx.limits.promotions
 	toAdd := max(0, selCtx.targetNumber-workingActiveCount)
+	fillLimit := min(toAdd, selCtx.limits.promotions)
 
-	if toAdd > 0 && changesRemaining > 0 {
-		promotionsNeeded := min(toAdd, changesRemaining)
-		promoted := 0
-
-		if selCtx.emergencyOverride {
-			sl.log.WarnContext(ctx, "emergency: zero active monitors",
-				"testingMonitors", len(testingMonitors))
-		}
-
-		// Iteratively check each testing monitor for promotion
-		for _, em := range testingMonitors {
-			if promoted >= promotionsNeeded {
-				break
-			}
-
-			// Check count requirement for testing->active promotion
-			minRequired := sl.minCountForActive()
-			if em.monitor.Count < minRequired {
-				sl.log.DebugContext(
-					ctx, "rule 3: skip testing monitor with insufficient data points",
-					slog.Uint64("monitorID", uint64(em.monitor.ID)),
-					slog.Int64("count", em.monitor.Count),
-					slog.Int64("minRequired", minRequired),
-				)
-				continue
-			}
-
-			req := promotionRequest{
-				monitor:       &em.monitor,
-				server:        selCtx.server,
-				workingLimits: workingAccountLimits,
-				planned:       selCtx.planned,
-				fromStatus:    ntpdb.ServerScoresStatusTesting,
-				toStatus:      ntpdb.ServerScoresStatusActive,
-				reason:        selCtx.promotionReason("promotion to active", ntpdb.ServerScoresStatusActive, false),
-				kind:          promotionFill,
-				budget:        selCtx.budget,
-			}
-
-			if result := sl.attemptPromotion(req); result.success {
-				changes = append(changes, *result.change)
-				workingActiveCount += result.activeIncrement
-				workingTestingCount += result.testingIncrement
-				promoted++
-			}
-		}
-
-		if selCtx.emergencyOverride && promoted == 0 && len(testingMonitors) > 0 {
-			sl.log.WarnContext(ctx, "emergency: no testing monitor could be promoted to active (constraints, samples, health or budget)",
-				"testingMonitors", len(testingMonitors))
-		}
+	emergency := selCtx.emergencyOverride && fillLimit > 0
+	if emergency {
+		sl.log.WarnContext(ctx, "emergency: zero active monitors",
+			"testingMonitors", len(testingMonitors))
 	}
 
-	// Phase 2: Performance-based replacement (new logic). Testing monitors
-	// promoted in Phase 1 can't be promoted again as replacers.
-	remainingBudget := selCtx.limits.promotions - len(changes)
-	replacers := withoutChanged(testingMonitors, changes)
-	if remainingBudget > 0 && len(replacers) > 0 && len(activeMonitors) > 0 {
-		replacementChanges := sl.attemptPerformanceReplacement(
-			ctx, selCtx, replacers, activeMonitors,
-			workingAccountLimits, remainingBudget, testingToActive,
-		)
-		changes = append(changes, replacementChanges...)
+	res := sl.promote(ctx, selCtx, sl.testingToActive(), testingMonitors, activeMonitors, workingAccountLimits, fillLimit)
 
-		// Log Phase 2 results
-		if len(replacementChanges) > 0 {
-			sl.log.InfoContext(
-				ctx, "rule 3 phase 2 complete",
-				slog.Uint64("serverID", uint64(selCtx.server.ID)),
-				slog.Int("swaps", len(replacementChanges)/2),
-				slog.Int("total_changes", len(changes)),
-			)
-		}
+	if emergency && res.filled == 0 && len(testingMonitors) > 0 {
+		sl.log.WarnContext(ctx, "emergency: no testing monitor could be promoted to active (constraints, samples, health or budget)",
+			"testingMonitors", len(testingMonitors))
 	}
 
 	return ruleResult{
-		changes:      changes,
-		activeCount:  workingActiveCount,
-		testingCount: workingTestingCount,
+		changes:      res.changes,
+		activeCount:  workingActiveCount + res.activeDelta,
+		testingCount: workingTestingCount + res.testingDelta,
 	}
 }
 
@@ -475,126 +404,35 @@ func (sl *Selector) applyRule5CandidateToTestingPromotion(
 	workingActiveCount int,
 	workingTestingCount int,
 ) ruleResult {
-	var changes []statusChange
-	changesRemaining := selCtx.limits.promotions
-
-	if changesRemaining > 0 && len(candidateMonitors) > 0 {
-		// Calculate dynamic testing target to avoid over-promoting
-		activeGap := max(0, selCtx.targetNumber-workingActiveCount)
-		dynamicTestingTarget := baseTestingTarget + activeGap
-		testingCapacity := max(0, dynamicTestingTarget-workingTestingCount)
-
-		sl.log.InfoContext(
-			ctx, "Rule 5 Phase 1: capacity-based promotion analysis",
-			slog.Int("changesRemaining", changesRemaining),
-			slog.Int("candidates", len(candidateMonitors)),
-			slog.Int("testing", len(testingMonitors)),
-			slog.Int("workingActiveCount", workingActiveCount),
-			slog.Int("workingTestingCount", workingTestingCount),
-			slog.Int("targetNumber", selCtx.targetNumber),
-			slog.Int("activeGap", activeGap),
-			slog.Int("baseTestingTarget", baseTestingTarget),
-			slog.Int("dynamicTestingTarget", dynamicTestingTarget),
-			slog.Int("testingCapacity", testingCapacity),
-		)
-
-		// Phase 1: Capacity-based promotion (existing logic)
-		promotionsNeeded := min(min(changesRemaining, 2), testingCapacity) // Respect testing capacity
-		promoted := 0
-
-		sl.log.InfoContext(
-			ctx, "Rule 5 Phase 1: promotion budget",
-			slog.Int("promotionsNeeded", promotionsNeeded),
-		)
-
-		// Try globally active candidates first, then globally testing (they are pre-sorted by performance)
-		for _, em := range candidateMonitors {
-			if promoted >= promotionsNeeded {
-				break
-			}
-
-			// Only consider globally active or testing candidates
-			if em.monitor.GlobalStatus != ntpdb.MonitorsStatusActive && em.monitor.GlobalStatus != ntpdb.MonitorsStatusTesting {
-				continue
-			}
-
-			// Check count requirement for candidate->testing promotion
-			minRequired := sl.minCountForTesting()
-			if em.monitor.Count < minRequired {
-				sl.log.DebugContext(
-					ctx, "rule 5: skip candidate with insufficient data points",
-					slog.Uint64("monitorID", uint64(em.monitor.ID)),
-					slog.Int64("count", em.monitor.Count),
-					slog.Int64("minRequired", minRequired),
-				)
-				continue
-			}
-
-			req := promotionRequest{
-				monitor:       &em.monitor,
-				server:        selCtx.server,
-				workingLimits: workingAccountLimits,
-				planned:       selCtx.planned,
-				fromStatus:    ntpdb.ServerScoresStatusCandidate,
-				toStatus:      ntpdb.ServerScoresStatusTesting,
-				reason:        selCtx.promotionReason("candidate to testing", ntpdb.ServerScoresStatusTesting, false),
-				kind:          promotionFill,
-				budget:        selCtx.budget,
-			}
-
-			if result := sl.attemptPromotion(req); result.success {
-				changes = append(changes, *result.change)
-				workingTestingCount += result.testingIncrement
-				promoted++
-				changesRemaining--
-			}
-		}
-
-		// Phase 2: Performance-based replacement (new logic)
-		// Only attempt replacement if we have budget remaining and viable candidates
-		// Calculate remaining budget after capacity promotions
-		remainingBudget := selCtx.limits.promotions - promoted
-
-		sl.log.DebugContext(
-			ctx, "Rule 5 Phase 2: performance replacement analysis",
-			slog.Int("promoted_in_phase1", promoted),
-			slog.Int("remainingBudget", remainingBudget),
-			slog.Int("candidates", len(candidateMonitors)),
-			slog.Int("testing", len(testingMonitors)),
-		)
-
-		if remainingBudget > 0 && len(candidateMonitors) > 0 && len(testingMonitors) > 0 {
-			sl.log.DebugContext(ctx, "Rule 5 Phase 2: attempting performance-based replacement")
-			replacementChanges := sl.attemptPerformanceReplacement(
-				ctx,
-				selCtx,
-				candidateMonitors,
-				testingMonitors,
-				workingAccountLimits,
-				remainingBudget,
-				candidateToTesting,
-			)
-			changes = append(changes, replacementChanges...)
-			// Note: workingTestingCount doesn't change for replacements (1 out, 1 in)
-
-			sl.log.InfoContext(
-				ctx, "Rule 5 Phase 2: replacement results",
-				slog.Int("replacementChanges", len(replacementChanges)),
-			)
-		} else {
-			sl.log.InfoContext(
-				ctx, "Rule 5 Phase 2: skipping replacement",
-				slog.Bool("hasBudget", remainingBudget > 0),
-				slog.Bool("hasCandidates", len(candidateMonitors) > 0),
-				slog.Bool("hasTesting", len(testingMonitors) > 0),
-			)
-		}
+	if selCtx.limits.promotions <= 0 || len(candidateMonitors) == 0 {
+		return ruleResult{activeCount: workingActiveCount, testingCount: workingTestingCount}
 	}
 
+	// The testing pool grows with the active gap; fill at most 2 per review
+	activeGap := max(0, selCtx.targetNumber-workingActiveCount)
+	dynamicTestingTarget := baseTestingTarget + activeGap
+	testingCapacity := max(0, dynamicTestingTarget-workingTestingCount)
+	fillLimit := min(min(selCtx.limits.promotions, 2), testingCapacity)
+
+	sl.log.InfoContext(
+		ctx, "rule 5: capacity-based promotion analysis",
+		slog.Int("promotionBudget", selCtx.limits.promotions),
+		slog.Int("candidates", len(candidateMonitors)),
+		slog.Int("testing", len(testingMonitors)),
+		slog.Int("workingActiveCount", workingActiveCount),
+		slog.Int("workingTestingCount", workingTestingCount),
+		slog.Int("targetNumber", selCtx.targetNumber),
+		slog.Int("dynamicTestingTarget", dynamicTestingTarget),
+		slog.Int("testingCapacity", testingCapacity),
+		slog.Int("fillLimit", fillLimit),
+	)
+
+	res := sl.promote(ctx, selCtx, sl.candidateToTesting(), candidateMonitors, testingMonitors, workingAccountLimits, fillLimit)
+
 	return ruleResult{
-		changes:      changes,
-		activeCount:  workingActiveCount, // activeCount stays same for candidate->testing
-		testingCount: workingTestingCount,
+		changes:      res.changes,
+		activeCount:  workingActiveCount + res.activeDelta,
+		testingCount: workingTestingCount + res.testingDelta,
 	}
 }
 
@@ -1285,352 +1123,6 @@ func (sl *Selector) handleOutOfOrder(
 			toStatus:   ntpdb.ServerScoresStatusTesting,
 			reason:     "out-of-order demotion",
 		})
-	}
-
-	return changes
-}
-
-// attemptPerformanceReplacement is the unified function for performance-based monitor replacements.
-// It handles both candidate->testing (Rule 5) and testing->active (Rule 3) replacements.
-func (sl *Selector) attemptPerformanceReplacement(
-	ctx context.Context,
-	selCtx selectionContext,
-	replacerMonitors []evaluatedMonitor, // candidates or testing monitors (pre-sorted by performance)
-	targetMonitors []evaluatedMonitor, // testing or active monitors
-	workingAccountLimits map[int64]*accountLimit,
-	changesRemaining int,
-	repType replacementType,
-) []statusChange {
-	var changes []statusChange
-	replacements := 0
-
-	// Determine status transitions and logging context based on replacement type
-	var (
-		logContext                                string
-		replacerFromStatus, replacerToStatus      ntpdb.ServerScoresStatus
-		targetFromStatus, targetToStatus          ntpdb.ServerScoresStatus
-		replacerPromoteReason, targetDemoteReason string
-	)
-
-	switch repType {
-	case candidateToTesting:
-		logContext = "Rule 5 Phase 2: attempting candidate-testing replacements"
-		replacerFromStatus = ntpdb.ServerScoresStatusCandidate
-		replacerToStatus = ntpdb.ServerScoresStatusTesting
-		targetFromStatus = ntpdb.ServerScoresStatusTesting
-		targetToStatus = ntpdb.ServerScoresStatusCandidate
-		replacerPromoteReason = "replacement promotion"
-		targetDemoteReason = "replaced by better candidate"
-	case testingToActive:
-		logContext = "attempting active-testing replacements"
-		replacerFromStatus = ntpdb.ServerScoresStatusTesting
-		replacerToStatus = ntpdb.ServerScoresStatusActive
-		targetFromStatus = ntpdb.ServerScoresStatusActive
-		targetToStatus = ntpdb.ServerScoresStatusTesting
-		replacerPromoteReason = "active-testing swap (promote)"
-		targetDemoteReason = "active-testing swap (demote)"
-	}
-
-	// Log entry
-	sl.log.InfoContext(
-		ctx, logContext,
-		slog.Uint64("serverID", uint64(selCtx.server.ID)),
-		slog.Int("replacer_count", len(replacerMonitors)),
-		slog.Int("target_count", len(targetMonitors)),
-		slog.Int("budget", changesRemaining),
-	)
-
-	// Filter eligible target monitors (same logic for both rules)
-	eligibleTargetMonitors := make([]evaluatedMonitor, 0)
-	for _, em := range targetMonitors {
-		if em.recommendedState != candidateOut &&
-			(em.currentViolation == nil || em.currentViolation.Type == violationNone) {
-			eligibleTargetMonitors = append(eligibleTargetMonitors, em)
-		}
-	}
-
-	if len(eligibleTargetMonitors) == 0 {
-		sl.log.DebugContext(ctx, "no eligible target monitors for replacement")
-		return changes
-	}
-
-	// Filter eligible replacer monitors - both rules filter to GlobalStatus active || testing
-	eligibleReplacerMonitors := make([]evaluatedMonitor, 0)
-	sl.log.InfoContext(
-		ctx, "filtering replacer monitors",
-		slog.Int("total_replacers", len(replacerMonitors)),
-	)
-	for _, em := range replacerMonitors {
-		// Special attention to monitors 106 and 160
-		isSpecialMonitor := em.monitor.ID == 106 || em.monitor.ID == 160
-		logLevel := slog.LevelDebug
-		if isSpecialMonitor {
-			logLevel = slog.LevelInfo
-		}
-
-		sl.log.LogAttrs(
-			ctx, logLevel, "evaluating replacer monitor eligibility",
-			slog.Uint64("monitorID", uint64(em.monitor.ID)),
-			slog.String("globalStatus", string(em.monitor.GlobalStatus)),
-			slog.Int("priority", em.monitor.Priority),
-			slog.Int64("count", em.monitor.Count),
-			slog.Bool("isEligible", em.monitor.GlobalStatus == ntpdb.MonitorsStatusActive || em.monitor.GlobalStatus == ntpdb.MonitorsStatusTesting),
-			slog.Bool("isSpecialMonitor", isSpecialMonitor),
-		)
-
-		if em.monitor.GlobalStatus == ntpdb.MonitorsStatusActive || em.monitor.GlobalStatus == ntpdb.MonitorsStatusTesting {
-			eligibleReplacerMonitors = append(eligibleReplacerMonitors, em)
-			if isSpecialMonitor {
-				sl.log.DebugContext(
-					ctx, "SPECIAL MONITOR PASSED ELIGIBILITY",
-					slog.Uint64("monitorID", uint64(em.monitor.ID)),
-				)
-			}
-		} else if isSpecialMonitor {
-			sl.log.DebugContext(
-				ctx, "SPECIAL MONITOR FAILED ELIGIBILITY",
-				slog.Uint64("monitorID", uint64(em.monitor.ID)),
-				slog.String("globalStatus", string(em.monitor.GlobalStatus)),
-				slog.String("expected", "active or testing"),
-			)
-		}
-	}
-
-	sl.log.InfoContext(
-		ctx, "replacer monitor filtering results",
-		slog.Int("eligible_replacers", len(eligibleReplacerMonitors)),
-	)
-
-	if len(eligibleReplacerMonitors) == 0 {
-		sl.log.InfoContext(ctx, "no eligible replacer monitors for replacement - all filtered out")
-		return changes
-	}
-
-	// Process each eligible target monitor (worst first) - iterate backwards since they're sorted best first
-	for i := len(eligibleTargetMonitors) - 1; i >= 0; i-- {
-		targetMonitor := eligibleTargetMonitors[i]
-		targetIdx := i
-
-		// Check budget - candidate->testing uses 1 per replacement, testing->active uses 2
-		budgetNeeded := 1
-		if repType == testingToActive {
-			budgetNeeded = 2
-		}
-
-		if replacements*budgetNeeded >= changesRemaining {
-			sl.log.DebugContext(
-				ctx, "replacement budget exhausted",
-				slog.Int("replacements", replacements),
-				slog.Int("budget_used", replacements*budgetNeeded),
-			)
-			break
-		}
-
-		// Try each replacer (best first) that outperforms this target until one passes constraints
-		var swapExecuted bool
-
-		for idx, replacer := range eligibleReplacerMonitors {
-			isSpecialReplacer := replacer.monitor.ID == 106 || replacer.monitor.ID == 160
-
-			if isSpecialReplacer {
-				sl.log.DebugContext(
-					ctx, "EVALUATING SPECIAL MONITOR FOR REPLACEMENT",
-					slog.Uint64("replacerMonitorID", uint64(replacer.monitor.ID)),
-					slog.Int("replacer_priority", replacer.monitor.Priority),
-					slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
-					slog.Int("target_priority", targetMonitor.monitor.Priority),
-				)
-			}
-
-			if !sl.monitorOutperformsMonitor(ctx, replacer, targetMonitor) {
-				if isSpecialReplacer {
-					sl.log.DebugContext(
-						ctx, "SPECIAL MONITOR FAILED PERFORMANCE CHECK",
-						slog.Uint64("replacerMonitorID", uint64(replacer.monitor.ID)),
-						slog.Int("replacer_priority", replacer.monitor.Priority),
-						slog.Int("target_priority", targetMonitor.monitor.Priority),
-					)
-				}
-				// Since replacers are sorted best first, if this one doesn't outperform,
-				// none of the remaining ones will either
-				break
-			} else if isSpecialReplacer {
-				sl.log.DebugContext(
-					ctx, "SPECIAL MONITOR PASSED PERFORMANCE CHECK",
-					slog.Uint64("replacerMonitorID", uint64(replacer.monitor.ID)),
-					slog.Int("priority_improvement", targetMonitor.monitor.Priority-replacer.monitor.Priority),
-				)
-			}
-
-			// Check count requirements for promotion
-			var minRequiredCount int64
-			switch repType {
-			case candidateToTesting:
-				minRequiredCount = sl.minCountForTesting()
-				if replacer.monitor.Count < minRequiredCount {
-					logMsg := "replacer skipped: insufficient data points"
-					if isSpecialReplacer {
-						logMsg = "SPECIAL MONITOR SKIPPED: insufficient data points"
-					}
-					sl.log.InfoContext(
-						ctx, logMsg,
-						slog.Uint64("replacerMonitorID", uint64(replacer.monitor.ID)),
-						slog.Int64("count", replacer.monitor.Count),
-						slog.Int64("minRequired", minRequiredCount),
-					)
-					continue // Skip this replacer, insufficient data points
-				} else if isSpecialReplacer {
-					sl.log.DebugContext(
-						ctx, "SPECIAL MONITOR PASSED COUNT CHECK",
-						slog.Uint64("replacerMonitorID", uint64(replacer.monitor.ID)),
-						slog.Int64("count", replacer.monitor.Count),
-						slog.Int64("minRequired", minRequiredCount),
-					)
-				}
-			case testingToActive:
-				minRequiredCount = sl.minCountForActive()
-				if replacer.monitor.Count < minRequiredCount {
-					sl.log.InfoContext(
-						ctx, "replacer skipped: insufficient data points",
-						slog.Uint64("replacerMonitorID", uint64(replacer.monitor.ID)),
-						slog.Int64("count", replacer.monitor.Count),
-						slog.Int64("minRequired", minRequiredCount),
-					)
-					continue // Skip this replacer, insufficient data points
-				}
-			}
-
-			replacerMonitor := replacer
-
-			// Log consideration
-			sl.log.InfoContext(
-				ctx, "considering performance-based swap",
-				slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
-				slog.Int("replacer_priority", replacerMonitor.monitor.Priority),
-				slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
-				slog.Int("target_priority", targetMonitor.monitor.Priority),
-				slog.String("replacement_type", logContext),
-			)
-
-			// Create temporary copy of working limits to test the replacement
-			tempWorkingLimits := sl.copyAccountLimits(workingAccountLimits)
-
-			// Debug: Log original account limits for the replacer's account
-			if replacerMonitor.monitor.AccountID != nil {
-				if originalLimit, exists := workingAccountLimits[*replacerMonitor.monitor.AccountID]; exists {
-					sl.log.DebugContext(
-						ctx, "original account limits before replacement",
-						slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
-						slog.Uint64("accountID", uint64(*replacerMonitor.monitor.AccountID)),
-						slog.Int("originalActive", originalLimit.ActiveCount),
-						slog.Int("originalTesting", originalLimit.TestingCount),
-						slog.Int("originalTotal", originalLimit.ActiveCount+originalLimit.TestingCount),
-					)
-				}
-			}
-
-			// Apply the target demotion to temp limits first
-			sl.updateAccountLimitsForPromotion(tempWorkingLimits, &targetMonitor.monitor,
-				targetFromStatus, targetToStatus)
-
-			// Debug: Log temp account limits after simulated demotion
-			if replacerMonitor.monitor.AccountID != nil {
-				if tempLimit, exists := tempWorkingLimits[*replacerMonitor.monitor.AccountID]; exists {
-					sl.log.DebugContext(
-						ctx, "temp account limits after simulated demotion",
-						slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
-						slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
-						slog.Uint64("accountID", uint64(*replacerMonitor.monitor.AccountID)),
-						slog.Int("tempActive", tempLimit.ActiveCount),
-						slog.Int("tempTesting", tempLimit.TestingCount),
-						slog.Int("tempTotal", tempLimit.ActiveCount+tempLimit.TestingCount),
-						slog.String("demotionTransition", fmt.Sprintf("%s->%s", targetFromStatus, targetToStatus)),
-					)
-				}
-			}
-
-			// Replacing an unhealthy monitor is limited less than replacing
-			// a healthy one with a better one
-			kind := promotionPerformance
-			if !targetMonitor.monitor.IsHealthy {
-				kind = promotionHealth
-			}
-
-			// Now test if the replacer can be promoted with the updated limits
-			replacerReq := promotionRequest{
-				monitor:       &replacerMonitor.monitor,
-				server:        selCtx.server,
-				workingLimits: tempWorkingLimits,
-				planned:       selCtx.planned,
-				fromStatus:    replacerFromStatus,
-				toStatus:      replacerToStatus,
-				reason:        selCtx.promotionReason(replacerPromoteReason, replacerToStatus, false),
-				kind:          kind,
-				budget:        selCtx.budget,
-			}
-
-			if promotionResult := sl.attemptPromotion(replacerReq); promotionResult.success {
-				// Both moves are valid - perform the replacement
-				changes = append(changes, statusChange{
-					monitorID:  targetMonitor.monitor.ID,
-					fromStatus: targetFromStatus,
-					toStatus:   targetToStatus,
-					reason:     targetDemoteReason,
-				})
-				changes = append(changes, statusChange{
-					monitorID:  replacerMonitor.monitor.ID,
-					fromStatus: replacerFromStatus,
-					toStatus:   replacerToStatus,
-					reason:     replacerPromoteReason,
-				})
-
-				// Update working limits and statuses for future iterations
-				selCtx.planned.setStatus(targetMonitor.monitor.ID, targetToStatus)
-				sl.updateAccountLimitsForPromotion(workingAccountLimits, &targetMonitor.monitor,
-					targetFromStatus, targetToStatus)
-				sl.updateAccountLimitsForPromotion(workingAccountLimits, &replacerMonitor.monitor,
-					replacerFromStatus, replacerToStatus)
-
-				// Remove used replacer from eligible list to prevent double-use
-				eligibleReplacerMonitors = append(eligibleReplacerMonitors[:idx], eligibleReplacerMonitors[idx+1:]...)
-				replacements++
-				swapExecuted = true
-
-				sl.log.InfoContext(
-					ctx, "planned performance-based swap",
-					slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
-					slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
-					slog.Int("priority_improvement", targetMonitor.monitor.Priority-replacerMonitor.monitor.Priority),
-				)
-
-				break // Move to next target monitor
-			} else {
-				// A budget refusal repeats on every review until the
-				// window passes, and the loop tries every pair, so it
-				// logs at debug
-				msg := "performance-based swap blocked by constraints"
-				level := slog.LevelInfo
-				if promotionResult.budgetRefused {
-					msg = "performance-based swap refused by promotion budget"
-					level = slog.LevelDebug
-				}
-				sl.log.LogAttrs(
-					ctx, level, msg,
-					slog.Uint64("replacerMonitorID", uint64(replacerMonitor.monitor.ID)),
-					slog.Uint64("targetMonitorID", uint64(targetMonitor.monitor.ID)),
-					slog.Int("replacer_priority", replacerMonitor.monitor.Priority),
-					slog.Int("target_priority", targetMonitor.monitor.Priority),
-				)
-				// Continue to next replacer
-			}
-		}
-
-		// If we executed a swap, remove the replaced target from eligible list
-		if swapExecuted {
-			// We need to adjust the target index since we're iterating backwards
-			// and we've already removed a replacer which doesn't affect target indices
-			eligibleTargetMonitors = append(eligibleTargetMonitors[:targetIdx], eligibleTargetMonitors[targetIdx+1:]...)
-		}
 	}
 
 	return changes
