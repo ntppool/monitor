@@ -617,7 +617,7 @@ For complex changes, break work into distinct phases:
 
 **Monitor Selection Rules** (in `selector/process.go`):
 - Rule 1: Immediate blocking
-- Rule 2: Gradual constraint removal
+- Rule 2: Gradual removal of unhealthy and silent rows and hard constraint violations (same subnet or account as the server); a healthy row with only a soft violation (account limit, network diversity) stays until a Rule 3/5 swap or excess trimming replaces it
 - Rule 1.5: Active excess demotion
 - Rule 3: Testing to active promotion
 - Rule 5: Candidate to testing promotion

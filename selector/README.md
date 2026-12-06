@@ -68,6 +68,45 @@ When a testing or candidate monitor is skipped for insufficient samples,
 the selector emits a `Debug`-level log line with the monitor id, the
 observed count, and the required threshold.
 
+## Constraint Violations
+
+Each review checks the constraints of every row
+(`evaluateMonitors`). A violation is hard or soft
+(`constraintViolationType.soft`); a new constraint picks one when it is
+added.
+
+- **Hard**: same subnet as the server (`network_same_subnet`), same account
+  as the server (`account`). Rule 2 removes the row gradually and ignores
+  the safe threshold; the review also pauses it.
+- **Soft**: account limit (`limit`), network diversity
+  (`network_diversity`, one active or testing row per /20 or /44, active
+  rows first, then best ranked). A healthy active or testing row with
+  samples and only a soft violation gets the state `candidateReplace`.
+  Rule 2 leaves it alone.
+
+A `candidateReplace` row leaves in one of two ways:
+
+1. A swap. Rule 3 (testing → active) and Rule 5 (candidate → testing) try
+   `candidateReplace` targets before the other rows, worst first. The
+   replacer must be healthy, have the samples for the step and pass the
+   constraints; it doesn't have to outperform the target. The swap is a
+   health promotion in the promotion budget, and the demotion has the
+   reason `replaced: limit` or `replaced: network_diversity`. A row with no
+   replacer stays; there is no age limit.
+2. Excess trimming. Rule 1.5 (active over target) and Rule 2.5 (testing
+   over the dynamic target) demote `candidateReplace` rows first.
+
+A promotion's constraint check leaves `candidateReplace` rows out of the
+diversity check, as the review's own check leaves out rows with a
+violation, so the row that keeps their network's place can still be
+promoted. The `testingViolation` the trial rule uses does the same. A
+swap's replacer is checked with its target already moved out.
+
+An unhealthy row, a row without samples and a row of a globally pending
+monitor are removed by Rule 2 whatever their violation. A soft violation
+doesn't make that removal ignore the safe threshold (target - 2 for
+active, 3 for testing); a hard one or missing samples does.
+
 ## Reserve Tier and Candidate Trials
 
 A server keeps `candidate_pool` candidates (default 30) plus the ones on

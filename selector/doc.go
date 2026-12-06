@@ -19,10 +19,14 @@
 //   - Network: Maximum 4 monitors per /24 IPv4 (or /48 IPv6) subnet
 //   - Account: Maximum 2 monitors per account
 //
-// # Grandfathering
+// # Constraint Violations
 //
-// Existing assignments that violate constraints can continue if they maintain
-// good performance. This prevents disruption to established monitoring.
+// A row that breaks a hard constraint (same subnet as the server, same
+// account as the server) is removed without waiting for a replacement. A
+// healthy active or testing row with samples that only breaks a soft
+// constraint (account limit, network diversity) stays until a swap in Rule
+// 3 or Rule 5 replaces it, or excess trimming (Rules 1.5 and 2.5) takes it.
+// An unhealthy row is removed gradually either way.
 //
 // # Usage
 //
