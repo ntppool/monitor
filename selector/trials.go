@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	shared "go.ntppool.org/common/config/monitorsettings"
 	"go.ntppool.org/monitor/monitorsettings"
 	"go.ntppool.org/monitor/ntpdb"
 )
@@ -95,13 +94,14 @@ func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedM
 	}
 
 	settings := sl.currentSettings()
+	derived := monitorsettings.Derive(settings)
 	return trialInput{
 		serverID:             serverID,
 		candidates:           candidates,
 		reserves:             reserves,
 		live:                 live,
 		demoted:              demoted,
-		target:               shared.NewServerCandidates(settings.CandidatePool, settings.TrialEvery.Duration, settings.CandidateWindow.Duration),
+		target:               derived.NewServerCandidates,
 		accountLimits:        accountLimits,
 		nearness:             nearness,
 		trialStartedRecently: trialStartedRecently,
@@ -110,7 +110,7 @@ func (sl *Selector) trialInputFor(serverID int64, evaluatedMonitors []evaluatedM
 		pick:                 sl.pickReserve,
 		pool:                 settings.CandidatePool,
 		window:               settings.CandidateWindow.Duration,
-		minCount:             monitorsettings.Derive(settings).CandidateRequired,
+		minCount:             derived.CandidateRequired,
 	}
 }
 

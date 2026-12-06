@@ -336,10 +336,12 @@ func (sl *Selector) applyRule1_5ActiveExcessDemotion(
 				workingTestingCount++
 			}
 
-			sl.log.InfoContext(ctx, "demoted excess active monitors",
-				"count", len(changes),
-				"newActiveCount", workingActiveCount,
-				"newTestingCount", workingTestingCount)
+			if len(changes) > 0 {
+				sl.log.InfoContext(ctx, "demoted excess active monitors",
+					"count", len(changes),
+					"newActiveCount", workingActiveCount,
+					"newTestingCount", workingTestingCount)
+			}
 		}
 	}
 

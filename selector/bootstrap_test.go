@@ -544,9 +544,9 @@ func TestRule6StopsAtTestingTarget(t *testing.T) {
 					testing++
 				}
 			}
-			target := baseTestingTarget + max(0, targetActiveMonitors-active)
-			if testing != target {
-				t.Errorf("testing after the review = %d (active %d), want the target %d", testing, active, target)
+			// 7 active, so the dynamic testing target is 5
+			if active != 7 || testing != 5 {
+				t.Errorf("after the review: active %d, testing %d; want 7 and 5", active, testing)
 			}
 		})
 	}
