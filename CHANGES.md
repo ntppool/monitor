@@ -64,7 +64,7 @@
 - Fix: when trial rule 2 couldn't move all under-sampled candidates in one review, it moved the best ranked first. It now moves the worst first.
 
 ### Agent
-- When there is no work, the agent waits longer between `GetServers` calls, from 3 seconds up to 2 minutes, and stays at that pace until it gets work. It also follows the wait times from `monitor-api`.
+- When there is no work, the agent waits longer between `GetServers` calls, from 3 seconds up to about 2 minutes, and stays at that pace until it gets work. Each wait varies by ±30%, so the longest is 156 seconds. After the agent waits for its IP version to be active, for its MQTT session or for the local clock check, the sequence starts over. It also follows the wait times from `monitor-api`.
 - The `ip_version` attribute on `monitor.servers_checked_total`, `monitor.ntp_queries_sent_total` and the `monitor.CheckHost` span is now `v4` or `v6`, like the other agent metrics (was `ipv4`/`ipv6`). Queries see both until every agent is upgraded.
 - New metrics `monitor.get_servers_poll_interval` and `monitor.local_check_paused`.
 - Fix: the agent could crash on a config change after an inactive IP version lost its address.
@@ -100,10 +100,10 @@
 - `monitors_connected` is computed from the client list at scrape time, so it drops when an agent goes stale. The metric name and labels are unchanged.
 - Fix: After a restart or broker reconnect, `monitor-api` uses the age of each agent's retained status to decide if the agent is online. It takes the age from the MQTT message expiry the broker has left, so the agent's clock doesn't matter. Before, a stopped agent's last "online" status, kept by the broker for up to a day, listed it as online for another 15 minutes after each restart.
 - Fix: `monitor-api` exits with an error when the MQTT setup fails (for example the CA pool can't be loaded), instead of crashing with a nil pointer
-- `log_scores` records the status (`candidate`, `testing`, `active`) the monitor had for the server when it submitted the result. The scorer's own rows leave it empty.
+- `log_scores` records the status the monitor's row for the server had when the monitor submitted the result. That is usually `candidate`, `testing` or `active`, but can be `reserve` or `paused` when the selector moved the row after `GetServers` handed it out. The scorer's own rows leave it empty.
 - New `monitor-api db settings [--json]`: shows each key of `system_settings("monitors")` with the stored value, the value the selector uses and whether the api accepts it, the derived sample counts and trial numbers, and the load per IP version (rows per status, candidates per server, trial starts, promotions against `health_promotions`, candidate probes per monitor). It exits non-zero when a key the api requires is missing or under its minimum, or when a promotion needs more samples than a monitor can get. Run it after each edit of the setting.
 - `monitor-api` and the selector log the same checks when they load the setting and when the problems change: errors at ERROR, other problems (such as a value replaced with the default) at WARN, message "monitor settings problem".
-- The setting's keys, defaults and minimums moved to `go.ntppool.org/common/monitorsettings`, which the api uses too, so the api refuses the values the selector would replace with a default.
+- The setting's keys, defaults and minimums moved to `go.ntppool.org/common/config/monitorsettings`, which the api uses too, so the api refuses the values the selector would replace with a default.
 - Fix: the startup log's `min_count_for_testing` is computed over `candidate_window`, as the selector does, not `sample_window`.
 
 ### Selector
