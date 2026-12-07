@@ -272,9 +272,13 @@ func runMQTTClient(ctx context.Context, cli *ClientCmd, mqconfigger checkconfig.
 				return fmt.Errorf("mqtt: %w", err)
 			}
 
-			err = mq.AwaitConnection(ctx)
-			if err != nil {
-				return fmt.Errorf("mqtt connection error: %w", err)
+			if err := awaitMQTTConnection(ctx, mq); err != nil {
+				return err
+			}
+			if ctx.Err() != nil {
+				// stopped before the connection came up; autopaho
+				// stops with ctx
+				return nil
 			}
 
 			mqc.SetMQ(mq)
@@ -296,6 +300,21 @@ func runMQTTClient(ctx context.Context, cli *ClientCmd, mqconfigger checkconfig.
 		}
 	}
 
+	return nil
+}
+
+// mqttConnector is the part of autopaho.ConnectionManager that
+// awaitMQTTConnection uses.
+type mqttConnector interface {
+	AwaitConnection(ctx context.Context) error
+}
+
+// awaitMQTTConnection waits until mq is connected or ctx ends. A stop
+// before the connection came up is not an error.
+func awaitMQTTConnection(ctx context.Context, mq mqttConnector) error {
+	if err := mq.AwaitConnection(ctx); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("mqtt connection error: %w", err)
+	}
 	return nil
 }
 

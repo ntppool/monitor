@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -62,6 +63,46 @@ func TestLimitOnceBatch(t *testing.T) {
 			servers := make([]*apiv2.Server, tt.n)
 			if got := len(limitOnceBatch(servers)); got != tt.want {
 				t.Errorf("%d servers limited to %d, want %d", tt.n, got, tt.want)
+			}
+		})
+	}
+}
+
+type fakeConnector struct {
+	err error
+}
+
+func (f fakeConnector) AwaitConnection(ctx context.Context) error {
+	if f.err != nil {
+		return f.err
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A stop before MQTT connects is a normal stop, not an error.
+func TestAwaitMQTTConnection(t *testing.T) {
+	errBroker := errors.New("broker refused")
+	tests := []struct {
+		name    string
+		err     error
+		stopped bool
+		wantErr error
+	}{
+		{name: "stopped before connecting", stopped: true},
+		{name: "connect fails", err: errBroker, wantErr: errBroker},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			if tt.stopped {
+				cancel()
+			} else {
+				defer cancel()
+			}
+			err := awaitMQTTConnection(ctx, fakeConnector{err: tt.err})
+			if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
 			}
 		})
 	}
