@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -44,6 +45,9 @@ type Watcher struct {
 	// when they change. Only refresh touches them, under sf or in
 	// NewWatcher before the refresh goroutine starts.
 	findings []Finding
+	// logged are the values of the last load as logged, to log only the
+	// changed ones after. Only refresh touches them, like findings.
+	logged []loggedValue
 
 	sf singleflight.Group
 }
@@ -107,17 +111,25 @@ func (w *Watcher) refresh(ctx context.Context, initial bool) error {
 	fresh := parsed.WithDefaults()
 
 	w.mu.Lock()
-	prev := w.current
 	w.current = fresh
 	w.loadedAt = time.Now()
 	w.mu.Unlock()
 
-	switch {
-	case initial:
-		w.logSettings(ctx, slog.LevelInfo, "monitor settings loaded", fresh)
-	case fresh != prev:
-		w.logChange(ctx, prev, fresh)
+	logFields := fields
+	if perr != nil {
+		// log the defaults' fields
+		var err error
+		if _, logFields, err = shared.Inspect(nil); err != nil {
+			return err
+		}
 	}
+	logged := loggedValues(logFields, fresh)
+	if initial {
+		w.logLoaded(ctx, logged, fresh)
+	} else {
+		w.logChange(ctx, w.logged, logged, fresh)
+	}
+	w.logged = logged
 
 	findings := Check(fields, fresh, nil)
 	if initial || !slices.Equal(findings, w.findings) {
@@ -139,56 +151,71 @@ func (w *Watcher) logFindings(ctx context.Context, findings []Finding) {
 	}
 }
 
-func (w *Watcher) logSettings(ctx context.Context, level slog.Level, msg string, s MonitorSettings) {
-	window := s.SampleWindow.Duration
+// loggedValue is a setting or derived value as the watcher logs it.
+type loggedValue struct {
+	key, value string
+}
+
+// loggedValues returns every known key of fields with the value the
+// selector uses, then the sample counts derived from s.
+func loggedValues(fields []shared.Field, s MonitorSettings) []loggedValue {
 	d := Derive(s)
-
-	w.log.Log(
-		ctx, level, msg,
-		slog.Duration("interval_active", s.IntervalActive.Duration),
-		slog.Duration("interval_testing", s.IntervalTesting.Duration),
-		slog.Duration("interval_all", s.IntervalAll.Duration),
-		slog.Duration("interval_candidate", s.IntervalCandidate.Duration),
-		slog.Duration("sample_window", window),
-		slog.Duration("candidate_window", s.CandidateWindow.Duration),
-		slog.Int("batch_size", int(s.BatchSize)),
-		slog.Bool("allow_leap_announcements", s.AllowLeapAnnouncements),
-		slog.Int64("max_samples_in_window", d.TestingMaxSamples),
-		slog.Int64("min_count_for_active", d.TestingRequired),
-		slog.Int64("min_count_for_testing", d.CandidateRequired),
+	values := make([]loggedValue, 0, len(fields)+3)
+	for _, f := range fields {
+		if f.Problem == shared.ProblemUnknownKey {
+			continue
+		}
+		values = append(values, loggedValue{f.Key, f.Value})
+	}
+	return append(values,
+		loggedValue{"max_samples_in_window", strconv.FormatInt(d.TestingMaxSamples, 10)},
+		loggedValue{"min_count_for_active", strconv.FormatInt(d.TestingRequired, 10)},
+		loggedValue{"min_count_for_testing", strconv.FormatInt(d.CandidateRequired, 10)},
 	)
+}
 
+func (w *Watcher) logLoaded(ctx context.Context, values []loggedValue, s MonitorSettings) {
+	attrs := make([]slog.Attr, 0, len(values))
+	for _, v := range values {
+		attrs = append(attrs, slog.String(v.key, v.value))
+	}
+	w.log.LogAttrs(ctx, slog.LevelInfo, "monitor settings loaded", attrs...)
+	w.warnDegraded(ctx, s)
+}
+
+// logChange logs the values that differ between prev and fresh.
+func (w *Watcher) logChange(ctx context.Context, prev, fresh []loggedValue, s MonitorSettings) {
+	before := make(map[string]string, len(prev))
+	for _, v := range prev {
+		before[v.key] = v.value
+	}
+	var attrs []slog.Attr
+	for _, v := range fresh {
+		if old, ok := before[v.key]; !ok || old != v.value {
+			attrs = append(attrs, slog.String("prev_"+v.key, old), slog.String("new_"+v.key, v.value))
+		}
+	}
+	if len(attrs) == 0 {
+		return
+	}
+	w.log.LogAttrs(ctx, slog.LevelInfo, "monitor settings changed", attrs...)
+	w.warnDegraded(ctx, s)
+}
+
+// warnDegraded warns when interval_testing leaves fewer samples in
+// sample_window than the historical threshold.
+func (w *Watcher) warnDegraded(ctx context.Context, s MonitorSettings) {
+	d := Derive(s)
 	if d.TestingMaxSamples < HistoricalMinForActive {
 		w.log.WarnContext(
 			ctx,
 			"interval_testing too long for historical 32-sample threshold; using degraded dynamic threshold",
 			slog.Duration("interval_testing", s.IntervalTesting.Duration),
-			slog.Duration("sample_window", window),
+			slog.Duration("sample_window", s.SampleWindow.Duration),
 			slog.Int64("max_samples_in_window", d.TestingMaxSamples),
 			slog.Int64("dynamic_threshold", d.TestingRequired),
 		)
 	}
-}
-
-func (w *Watcher) logChange(ctx context.Context, prev, fresh MonitorSettings) {
-	w.log.InfoContext(
-		ctx, "monitor settings changed",
-		slog.Duration("prev_interval_active", prev.IntervalActive.Duration),
-		slog.Duration("new_interval_active", fresh.IntervalActive.Duration),
-		slog.Duration("prev_interval_testing", prev.IntervalTesting.Duration),
-		slog.Duration("new_interval_testing", fresh.IntervalTesting.Duration),
-		slog.Duration("prev_interval_all", prev.IntervalAll.Duration),
-		slog.Duration("new_interval_all", fresh.IntervalAll.Duration),
-		slog.Duration("prev_interval_candidate", prev.IntervalCandidate.Duration),
-		slog.Duration("new_interval_candidate", fresh.IntervalCandidate.Duration),
-		slog.Duration("prev_sample_window", prev.SampleWindow.Duration),
-		slog.Duration("new_sample_window", fresh.SampleWindow.Duration),
-		slog.Int("prev_batch_size", int(prev.BatchSize)),
-		slog.Int("new_batch_size", int(fresh.BatchSize)),
-		slog.Bool("prev_allow_leap_announcements", prev.AllowLeapAnnouncements),
-		slog.Bool("new_allow_leap_announcements", fresh.AllowLeapAnnouncements),
-	)
-	w.logSettings(ctx, slog.LevelInfo, "monitor settings (post-change)", fresh)
 }
 
 func (w *Watcher) run(ctx context.Context) {

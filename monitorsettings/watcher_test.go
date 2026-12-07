@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -228,6 +229,109 @@ func TestWatcherLogsProblems(t *testing.T) {
 		}
 		if got := logged.take(); !slices.Equal(got, st.want) {
 			t.Errorf("%s: logged %v, want %v", st.name, got, st.want)
+		}
+	}
+}
+
+// settingsLog records the attributes of each "monitor settings loaded"
+// and "monitor settings changed" line.
+type settingsLog struct {
+	mu      sync.Mutex
+	records []loggedSettings
+}
+
+type loggedSettings struct {
+	msg   string
+	attrs map[string]string
+}
+
+func (l *settingsLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *settingsLog) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *settingsLog) WithGroup(string) slog.Handler            { return l }
+
+func (l *settingsLog) Handle(_ context.Context, r slog.Record) error {
+	if r.Message != "monitor settings loaded" && r.Message != "monitor settings changed" {
+		return nil
+	}
+	rec := loggedSettings{msg: r.Message, attrs: map[string]string{}}
+	r.Attrs(func(a slog.Attr) bool {
+		rec.attrs[a.Key] = a.Value.String()
+		return true
+	})
+	l.mu.Lock()
+	l.records = append(l.records, rec)
+	l.mu.Unlock()
+	return nil
+}
+
+// take returns the lines logged since the last call.
+func (l *settingsLog) take() []loggedSettings {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r := l.records
+	l.records = nil
+	return r
+}
+
+// The watcher logs every key when it loads the settings, and only the
+// keys whose value changed after that.
+func TestWatcherLogsSettings(t *testing.T) {
+	ctx := t.Context()
+	logged := &settingsLog{}
+
+	q := &fakeQuerier{value: validSettings}
+	w, err := NewWatcher(ctx, q, slog.New(logged))
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+
+	initial := logged.take()
+	if len(initial) != 1 || initial[0].msg != "monitor settings loaded" {
+		t.Fatalf("initial load logged %+v, want one \"monitor settings loaded\" line", initial)
+	}
+	want := map[string]string{
+		"interval_active": "9m", "interval_testing": "25m", "interval_all": "1m",
+		"batch_size": "60", "interval_candidate": "4h", "sample_window": "24h",
+		"promotion_window": "24h", "health_promotions": "3", "review_every": "2h",
+		"review_after_change": "4h", "review_bootstrap": "1h",
+		"candidate_pool": "30", "trial_every": "12h", "candidate_window": "72h",
+		"new_candidate_window": "24h",
+		"new_monitor_servers":  "100", "allow_leap_announcements": "false",
+	}
+	for k, v := range want {
+		if got, ok := initial[0].attrs[k]; !ok || got != v {
+			t.Errorf("initial load: %s = %q (logged %t), want %q", k, got, ok, v)
+		}
+	}
+
+	steps := []struct {
+		name string
+		raw  []byte
+		want []loggedSettings
+	}{
+		{
+			name: "trial_every changed",
+			raw:  withKey(t, "trial_every", `"6h"`),
+			want: []loggedSettings{{
+				msg:   "monitor settings changed",
+				attrs: map[string]string{"prev_trial_every": "12h", "new_trial_every": "6h"},
+			}},
+		},
+		{name: "unchanged", raw: withKey(t, "trial_every", `"6h"`)},
+	}
+	for _, st := range steps {
+		q.set(string(st.raw))
+		if err := w.Refresh(ctx); err != nil {
+			t.Fatalf("%s: Refresh: %v", st.name, err)
+		}
+		got := logged.take()
+		if len(got) != len(st.want) {
+			t.Fatalf("%s: logged %+v, want %+v", st.name, got, st.want)
+		}
+		for i := range got {
+			if got[i].msg != st.want[i].msg || !maps.Equal(got[i].attrs, st.want[i].attrs) {
+				t.Errorf("%s: logged %+v, want %+v", st.name, got[i], st.want[i])
+			}
 		}
 	}
 }

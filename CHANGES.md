@@ -11,6 +11,7 @@
 - Fix: `monitor-api db settings` counted a monitor's old address and deleted monitors as active or testing monitors.
 - Fix: `monitor-api db settings` counted every candidate at `interval_candidate` in the candidate probes per monitor and hour. A candidate created within `new_candidate_window` is probed every `interval_testing`, so after new servers or monitors the real rate was much higher.
 - Fix: `monitor-api db settings` warned that `new_monitor_servers` is more than the 0 servers of an IP version that has monitors but no live servers.
+- The "monitor settings loaded" log line of `monitor-api` and the selector lists every setting, durations formatted as in `db settings` (`9m`, not `9m0s`). After a change, "monitor settings changed" lists only the settings that changed, with their old and new values. Before, it listed a fixed set of keys and missed changes to `trial_every`, `candidate_pool`, `promotion_window`, `health_promotions`, the `review_*` keys, `new_candidate_window` and `new_monitor_servers`.
 
 ### Selector
 - Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.
