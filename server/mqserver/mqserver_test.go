@@ -21,8 +21,9 @@ const testStatusTopic = "/devel/monitors/status/uspao-abc/status"
 
 // publishStatus passes a status message to MQTTStatusHandler. expiryLeft,
 // if not nil, is the message expiry the broker has left when it delivers
-// the message.
-func publishStatus(t *testing.T, mqs *server, status mqttcm.StatusMessage, expiryLeft *uint32) {
+// the message. retain is set for a retained message the broker replays on
+// subscribe.
+func publishStatus(t *testing.T, mqs *server, status mqttcm.StatusMessage, expiryLeft *uint32, retain bool) {
 	t.Helper()
 	payload, err := json.Marshal(status)
 	if err != nil {
@@ -31,6 +32,7 @@ func publishStatus(t *testing.T, mqs *server, status mqttcm.StatusMessage, expir
 	mqs.MQTTStatusHandler(&paho.Publish{
 		Topic:      testStatusTopic,
 		Payload:    payload,
+		Retain:     retain,
 		Properties: &paho.PublishProperties{MessageExpiry: expiryLeft},
 	})
 }
@@ -55,7 +57,7 @@ func TestClientState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil)
+	publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil, false)
 
 	c, ok := mqs.clients["uspao-abc"]
 	if !ok {
@@ -72,7 +74,7 @@ func TestClientState(t *testing.T) {
 		t.Error("client didn't set LastSeen")
 	}
 
-	publishStatus(t, mqs, mqttcm.StatusMessage{Online: false}, nil)
+	publishStatus(t, mqs, mqttcm.StatusMessage{Online: false}, nil, false)
 
 	c, ok = mqs.clients["uspao-abc"]
 	if !ok {
@@ -96,7 +98,7 @@ func TestStaleClientGoesOffline(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil)
+		publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil, false)
 
 		// MQTTRouter sets depEnv, and MQTTStatusHandler loads Data from the
 		// database; the test runs without either.
@@ -137,7 +139,7 @@ func TestStaleClientGoesOffline(t *testing.T) {
 		check("10 minutes later", true)
 
 		// a republished status keeps the client online
-		publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil)
+		publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil, false)
 		time.Sleep(staleAfter)
 		check("staleAfter after the republish", true)
 
@@ -145,7 +147,7 @@ func TestStaleClientGoesOffline(t *testing.T) {
 		check("past staleAfter", false)
 
 		// a new status brings it back without a restart
-		publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil)
+		publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil, false)
 		check("after a new online status", true)
 	})
 }
@@ -162,12 +164,15 @@ func TestStatusLastSeen(t *testing.T) {
 		status  mqttcm.StatusMessage
 		// expiryLeft is the message expiry the broker has left.
 		expiryLeft *uint32
+		// retain is set for a retained status replayed on subscribe.
+		retain bool
 		// wantSeenAgo is how long before the tested status LastSeen is.
 		wantSeenAgo time.Duration
 		wantOnline  bool
 	}{
 		{
 			name:        "held 20 minutes",
+			retain:      true,
 			status:      mqttcm.StatusMessage{Online: true, MessageExpiry: 86400},
 			expiryLeft:  paho.Uint32(86400 - 20*60),
 			wantSeenAgo: 20 * time.Minute,
@@ -175,6 +180,7 @@ func TestStatusLastSeen(t *testing.T) {
 		},
 		{
 			name:        "held 2 minutes",
+			retain:      true,
 			status:      mqttcm.StatusMessage{Online: true, MessageExpiry: 86400},
 			expiryLeft:  paho.Uint32(86400 - 2*60),
 			wantSeenAgo: 2 * time.Minute,
@@ -182,6 +188,7 @@ func TestStatusLastSeen(t *testing.T) {
 		},
 		{
 			name:        "agent sets a shorter expiry",
+			retain:      true,
 			status:      mqttcm.StatusMessage{Online: true, MessageExpiry: 3600},
 			expiryLeft:  paho.Uint32(3600 - 2*60),
 			wantSeenAgo: 2 * time.Minute,
@@ -189,6 +196,7 @@ func TestStatusLastSeen(t *testing.T) {
 		},
 		{
 			name:        "no MessageExpiry in the status (agent v3.7.0 to v4.2.x)",
+			retain:      true,
 			status:      mqttcm.StatusMessage{Online: true},
 			expiryLeft:  paho.Uint32(86400 - 20*60),
 			wantSeenAgo: 20 * time.Minute,
@@ -201,6 +209,14 @@ func TestStatusLastSeen(t *testing.T) {
 			wantOnline: true,
 		},
 		{
+			// A live delivery is current even when the broker caps the
+			// expiry it has left below what the agent set.
+			name:       "live status, broker caps the expiry",
+			status:     mqttcm.StatusMessage{Online: true, MessageExpiry: 86400},
+			expiryLeft: paho.Uint32(3600),
+			wantOnline: true,
+		},
+		{
 			name:       "no message expiry (agent older than v3.7.0)",
 			status:     mqttcm.StatusMessage{Online: true},
 			wantOnline: true,
@@ -208,6 +224,7 @@ func TestStatusLastSeen(t *testing.T) {
 		{
 			// The age is unknown, so LastSeen stays at the live status.
 			name:        "more expiry left than the agent set",
+			retain:      true,
 			liveAgo:     time.Minute,
 			status:      mqttcm.StatusMessage{Online: true, MessageExpiry: 3600},
 			expiryLeft:  paho.Uint32(86000),
@@ -216,6 +233,7 @@ func TestStatusLastSeen(t *testing.T) {
 		},
 		{
 			name:        "reconnect replays a status older than the last live one",
+			retain:      true,
 			liveAgo:     time.Minute,
 			status:      mqttcm.StatusMessage{Online: true, MessageExpiry: 86400},
 			expiryLeft:  paho.Uint32(86400 - 10*60),
@@ -224,6 +242,7 @@ func TestStatusLastSeen(t *testing.T) {
 		},
 		{
 			name:        "reconnect replays a status sent while disconnected",
+			retain:      true,
 			liveAgo:     6 * time.Minute,
 			status:      mqttcm.StatusMessage{Online: true, MessageExpiry: 86400},
 			expiryLeft:  paho.Uint32(86400 - 60),
@@ -241,12 +260,12 @@ func TestStatusLastSeen(t *testing.T) {
 				}
 
 				if tt.liveAgo > 0 {
-					publishStatus(t, mqs, mqttcm.StatusMessage{Online: true, MessageExpiry: 86400}, paho.Uint32(86400))
+					publishStatus(t, mqs, mqttcm.StatusMessage{Online: true, MessageExpiry: 86400}, paho.Uint32(86400), false)
 					time.Sleep(tt.liveAgo)
 				}
 
 				now := time.Now()
-				publishStatus(t, mqs, tt.status, tt.expiryLeft)
+				publishStatus(t, mqs, tt.status, tt.expiryLeft, tt.retain)
 
 				clients := mqs.seenClients()
 				if len(clients) != 1 {
@@ -304,7 +323,7 @@ func TestStatusHandlerQueryOutsideLock(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil)
+				publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil, false)
 			}()
 
 			<-db.entered

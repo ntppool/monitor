@@ -149,10 +149,12 @@ const legacyStatusExpiry = 86400
 // statusAge returns how long the broker held a status message, by the
 // broker's clock: the expiry the agent set minus what the broker has left.
 // A retained status the broker replays when we subscribe, after a restart
-// or reconnect, can be up to a day old; a live one has an age of 0. A
-// message without an expiry (agents before v3.7.0) has an age of 0.
+// or reconnect, can be up to a day old. A live delivery (Retain is false,
+// since we don't subscribe with Retain As Published) has an age of 0, also
+// when the broker caps the expiry it has left. A message without an expiry
+// (agents before v3.7.0) has an age of 0.
 func statusAge(p *paho.Publish, status mqttcm.StatusMessage) (time.Duration, error) {
-	if p.Properties == nil || p.Properties.MessageExpiry == nil {
+	if !p.Retain || p.Properties == nil || p.Properties.MessageExpiry == nil {
 		return 0, nil
 	}
 	set := status.MessageExpiry
