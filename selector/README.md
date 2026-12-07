@@ -109,7 +109,10 @@ already moved out.
 An unhealthy row, a row without samples and a row of a globally pending
 monitor are removed by Rule 2 whatever their violation. A soft violation
 doesn't make that removal ignore the safe threshold (target - 2 for
-active, 3 for testing); a hard one or missing samples does.
+active, 3 for testing); a hard one or missing samples does. The
+threshold is checked against the rows left after Rule 1's blocks, and
+neither Rule 2 nor Rule 1.5 counts those blocks against its removal
+limit.
 
 Rule 5 fills a free testing slot only with a candidate that isn't
 unhealthy, since Rule 2 would remove it again. Rule 6, for a server that

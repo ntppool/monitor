@@ -178,6 +178,7 @@ func TestRule2SafetyThreshold(t *testing.T) {
 				activeMonitors,
 				testingMonitors,
 				tt.currentActiveMonitors,
+				len(testingMonitors),
 			)
 
 			// Count actual removals
@@ -257,6 +258,7 @@ func TestRule2SafetyWithEmergency(t *testing.T) {
 		activeMonitors,
 		testingMonitors,
 		5, // current active count
+		len(testingMonitors),
 	)
 
 	// Should have no changes due to safety threshold
@@ -329,6 +331,7 @@ func TestRule2MixedConstraintAndPerformance(t *testing.T) {
 		activeMonitors,
 		testingMonitors,
 		7, // current active count
+		len(testingMonitors),
 	)
 
 	// Should only remove the 2 constraint violations, not the performance issues
@@ -421,6 +424,7 @@ func TestRule2ConstraintViolationsAlwaysRemoved(t *testing.T) {
 		activeMonitors,
 		testingMonitors,
 		5, // current active count
+		len(testingMonitors),
 	)
 
 	// Should remove the constraint violations despite being at threshold
@@ -510,6 +514,7 @@ func TestRule2NormalOperationNotAffected(t *testing.T) {
 		activeMonitors,
 		testingMonitors,
 		10, // current active count
+		len(testingMonitors),
 	)
 
 	// Should remove up to the limit (2 active, 2 testing)
@@ -529,4 +534,102 @@ func TestRule2NormalOperationNotAffected(t *testing.T) {
 	if testingRemovals != 2 {
 		t.Errorf("expected 2 testing removals in normal operation, got %d", testingRemovals)
 	}
+}
+
+// Rule 2 checks its safe thresholds against the counts after Rule 1's
+// blocks. Before, it used the counts the review started with, so with 7
+// active rows, 2 of globally paused monitors and 2 unhealthy, Rule 1
+// blocked 2 and Rule 2 removed the 2 unhealthy ones, leaving 3 active rows
+// below the threshold of 5.
+func TestRule2ThresholdAfterRule1Blocks(t *testing.T) {
+	sl := &Selector{log: slog.Default()}
+
+	tests := []struct {
+		name   string
+		status ntpdb.ServerScoresStatus
+		// rows of the status: healthy, blocked and unhealthy
+		healthy, blocked, unhealthy int
+		// extra healthy active rows, so the server has active monitors
+		extraActive int
+		want        int // rows of the status after the review
+	}{
+		{
+			// 5 after Rule 1, at the threshold (target 7 - 2)
+			name:   "active",
+			status: ntpdb.ServerScoresStatusActive, healthy: 3, blocked: 2, unhealthy: 2,
+			want: 5,
+		},
+		{
+			// 3 after Rule 1, at the threshold (3)
+			name:   "testing",
+			status: ntpdb.ServerScoresStatusTesting, healthy: 1, blocked: 2, unhealthy: 2,
+			extraActive: 7,
+			want:        3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var rows []evaluatedMonitor
+			id := int64(0)
+			add := func(status ntpdb.ServerScoresStatus, global ntpdb.MonitorsStatus, healthy bool, state candidateState) {
+				id++
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           id,
+						ServerStatus: status,
+						GlobalStatus: global,
+						Priority:     int(10 + id),
+						IsHealthy:    healthy,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: state,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+			for i := 0; i < tt.extraActive; i++ {
+				add(ntpdb.ServerScoresStatusActive, ntpdb.MonitorsStatusActive, true, candidateIn)
+			}
+			for i := 0; i < tt.healthy; i++ {
+				add(tt.status, ntpdb.MonitorsStatusActive, true, candidateIn)
+			}
+			for i := 0; i < tt.blocked; i++ {
+				add(tt.status, ntpdb.MonitorsStatusPaused, true, candidateBlock)
+			}
+			for i := 0; i < tt.unhealthy; i++ {
+				add(tt.status, ntpdb.MonitorsStatusActive, false, candidateOut)
+			}
+
+			changes := sl.applySelectionRules(context.Background(), rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{},
+				sl.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
+			for _, c := range changes {
+				t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+			}
+
+			got := statusCount(rows, changes, tt.status)
+			if got != tt.want {
+				t.Errorf("%s rows after the review = %d, want %d", tt.status, got, tt.want)
+			}
+		})
+	}
+}
+
+// statusCount counts the rows with status after changes.
+func statusCount(rows []evaluatedMonitor, changes []statusChange, status ntpdb.ServerScoresStatus) int {
+	n := 0
+	for _, em := range rows {
+		if em.monitor.ServerStatus == status {
+			n++
+		}
+	}
+	for _, c := range changes {
+		if c.fromStatus == status {
+			n--
+		}
+		if c.toStatus == status {
+			n++
+		}
+	}
+	return n
 }

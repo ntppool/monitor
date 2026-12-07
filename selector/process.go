@@ -268,22 +268,24 @@ func (sl *Selector) applyRemovals(
 	return changes
 }
 
-// Rule 2 (Gradual Constraint Removal): Gradual removal of candidateOut monitors
+// Rule 2 (Gradual Constraint Removal): Gradual removal of candidateOut
+// monitors. activeCount and testingCount are the counts after Rule 1's
+// blocks, which the safe thresholds are checked against.
 func (sl *Selector) applyRule2GradualConstraintRemoval(
 	ctx context.Context,
 	selCtx selectionContext,
 	activeMonitors []evaluatedMonitor,
 	testingMonitors []evaluatedMonitor,
-	currentActiveMonitors int,
+	activeCount int,
+	testingCount int,
 ) []statusChange {
 	// Process active removals
 	activeChanges := sl.processRemovals(ctx, activeMonitors,
 		ntpdb.ServerScoresStatusActive, ntpdb.ServerScoresStatusTesting,
-		currentActiveMonitors, max(1, selCtx.targetNumber-2),
-		selCtx.limits.activeRemovals, currentActiveMonitors)
+		activeCount, max(1, selCtx.targetNumber-2),
+		selCtx.limits.activeRemovals, activeCount)
 
 	// Calculate testing count after demotions
-	testingCount := len(testingMonitors)
 	for _, c := range activeChanges {
 		if c.toStatus == ntpdb.ServerScoresStatusTesting {
 			testingCount++
@@ -294,7 +296,7 @@ func (sl *Selector) applyRule2GradualConstraintRemoval(
 	testingChanges := sl.processRemovals(ctx, testingMonitors,
 		ntpdb.ServerScoresStatusTesting, ntpdb.ServerScoresStatusCandidate,
 		testingCount, max(1, baseTestingTarget-2),
-		selCtx.limits.testingRemovals, currentActiveMonitors)
+		selCtx.limits.testingRemovals, activeCount)
 
 	return append(activeChanges, testingChanges...)
 }
@@ -900,7 +902,7 @@ func (sl *Selector) applySelectionRules(
 	state = sl.updateWorkingCountsForChanges(state, rule1Changes)
 
 	// Rule 2 (Gradual Constraint Removal): Gradual removal of candidateOut monitors
-	rule2Changes := sl.applyRule2GradualConstraintRemoval(ctx, selCtx, activeMonitors, testingMonitors, len(activeMonitors))
+	rule2Changes := sl.applyRule2GradualConstraintRemoval(ctx, selCtx, activeMonitors, testingMonitors, state.activeCount, state.testingCount)
 	record(rule2Changes)
 	state = sl.updateWorkingCountsForChanges(state, rule2Changes)
 
