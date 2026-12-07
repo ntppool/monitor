@@ -47,6 +47,7 @@
 - Fix: when the first config from `monitor-api` for an IP version had no base checks, the agent asked again only after an hour and monitored nothing until then. It now asks again after 10 seconds, waiting longer after each try, up to 20 minutes.
 - Fix: `--once` checked 9 servers when `monitor-api` handed out more than 10. It now checks 10.
 - Fix: stopping the agent before it had connected to the MQTT broker logged `monitor error` and exited with an error.
+- Fix: with `--debug`, the OTLP log level from `monitor-api` (`info` unless the monitor has its own level) replaced the debug level once the agent got its config. `--debug` now keeps OTLP logs at debug. The server's level is still cached for the next start without `--debug`.
 
 ## v4.3.2
 

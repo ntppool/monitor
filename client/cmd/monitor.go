@@ -209,7 +209,7 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 			}
 
 			works = append(works, cmd.familyWork(log, is4, cli.Config, func(ctx context.Context, ipc config.IPConfig) error {
-				err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState)
+				err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState, cli.Debug)
 				logger.FromContext(ctx).DebugContext(ctx, "monitor done", "err", err)
 				return err
 			}))
@@ -318,7 +318,9 @@ func awaitMQTTConnection(ctx context.Context, mq mqttConnector) error {
 	return nil
 }
 
-func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 bool, api apiv2connect.MonitorServiceClient, mqconfigger checkconfig.ConfigUpdater, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState) error {
+// runMonitor runs one IP family's config loop and poll loop. debug is
+// --debug, which keeps the OTLP log level at debug.
+func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 bool, api apiv2connect.MonitorServiceClient, mqconfigger checkconfig.ConfigUpdater, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, debug bool) error {
 	log := logger.FromContext(ctx).With("monitor_ip", ipc.IP.String())
 
 	log.InfoContext(ctx, "starting monitor")
@@ -354,10 +356,10 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 				// Apply OTLP log level from server config
 				// Empty level means server has no preference, keep current setting
 				if level := monconf.OtlpLogLevel(); level != "" {
-					if parsed, err := logger.ParseLevel(level); err != nil {
+					if parsed, apply, err := serverOTLPLevel(level, debug); err != nil {
 						log.WarnContext(ctx, "invalid OTLP log level from server config",
 							"level", level, "err", err)
-					} else {
+					} else if apply {
 						logger.SetOTLPLevel(parsed)
 					}
 					// Cache for next startup (even if invalid, so we can see server's intent)
@@ -455,6 +457,17 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 	}
 
 	return loop.run(ctx)
+}
+
+// serverOTLPLevel parses the OTLP log level from the server's config. It
+// reports false for apply when debug (--debug) is set: --debug keeps OTLP
+// at debug, whatever the server asks for.
+func serverOTLPLevel(level string, debug bool) (parsed slog.Level, apply bool, err error) {
+	parsed, err = logger.ParseLevel(level)
+	if err != nil {
+		return parsed, false, err
+	}
+	return parsed, !debug, nil
 }
 
 // nextConfigFetch returns how long the config loop waits before the next

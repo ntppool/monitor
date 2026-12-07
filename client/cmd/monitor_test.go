@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -103,6 +104,38 @@ func TestAwaitMQTTConnection(t *testing.T) {
 			err := awaitMQTTConnection(ctx, fakeConnector{err: tt.err})
 			if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
 				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestServerOTLPLevel(t *testing.T) {
+	tests := []struct {
+		name      string
+		level     string
+		debug     bool
+		want      slog.Level
+		wantApply bool
+		wantErr   bool
+	}{
+		{name: "info", level: "info", want: slog.LevelInfo, wantApply: true},
+		{name: "warn", level: "warn", want: slog.LevelWarn, wantApply: true},
+		// --debug keeps OTLP at debug
+		{name: "info with --debug", level: "info", debug: true, want: slog.LevelInfo},
+		{name: "invalid", level: "loud", wantErr: true},
+		{name: "invalid with --debug", level: "loud", debug: true, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, apply, err := serverOTLPLevel(tt.level, tt.debug)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if got != tt.want || apply != tt.wantApply {
+				t.Errorf("serverOTLPLevel(%q, %v) = %v, %v; want %v, %v", tt.level, tt.debug, got, apply, tt.want, tt.wantApply)
 			}
 		})
 	}
