@@ -822,3 +822,59 @@ func TestRunSessionDeletedWhileWaiting(t *testing.T) {
 		t.Fatalf("session still waiting after the monitor was deleted\n%s", buf)
 	}
 }
+
+// seqState returns the IPv6 configs in seq, one per IPv6 call, and the
+// last one after that.
+type seqState struct {
+	*fakeState
+	seq []config.IPConfig
+	n   int
+}
+
+func (s *seqState) IPv6() config.IPConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.seq[min(s.n, len(s.seq)-1)]
+	s.n++
+	return c
+}
+
+func (s *seqState) WaitFor(ctx context.Context, cond func() bool) bool {
+	if cond() {
+		return true
+	}
+	s.mu.Lock()
+	s.waits++
+	s.mu.Unlock()
+	return cond()
+}
+
+// waitForProtocolActivation returns the config that was live, not one read
+// again afterwards, which can have lost its address by then.
+func TestWaitForProtocolActivationReturnsLiveConfig(t *testing.T) {
+	ip := netip.MustParseAddr("2001:db8::11")
+	live := config.IPConfig{Status: ntpdb.MonitorsStatusActive, IP: &ip}
+	tests := []struct {
+		name string
+		seq  []config.IPConfig
+	}{
+		// the first check, the wait's first check, and its check after a
+		// change, which is live; then the address is gone
+		{"address gone after activation", []config.IPConfig{{}, {}, live, {}}},
+		{"live at once", []config.IPConfig{live, {}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := &seqState{fakeState: newFakeState(), seq: tt.seq}
+			log, _ := testLogger()
+			cmd := &monitorCmd{}
+			ipc, _, ok := cmd.waitForProtocolActivation(t.Context(), false, st, log, func() {})
+			if !ok {
+				t.Fatal("ok = false")
+			}
+			if !ipc.IsLive() {
+				t.Errorf("returned %+v, want the live config", ipc)
+			}
+		})
+	}
+}

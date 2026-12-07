@@ -761,11 +761,17 @@ func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, is4 bool, 
 		log.InfoContext(ctx, familyName(is4)+" status is "+statusName(ipc)+", waiting for activation")
 	}
 
-	if !st.WaitFor(ctx, func() bool { return familyConfig(st, is4).IsLive() }) {
+	// keep the config that was live: one read again could have lost its
+	// address already
+	var live config.IPConfig
+	if !st.WaitFor(ctx, func() bool {
+		live = familyConfig(st, is4)
+		return live.IsLive()
+	}) {
 		log.DebugContext(ctx, "context cancelled while waiting for activation")
 		return ipc, true, false
 	}
-	ipc = familyConfig(st, is4)
+	ipc = live
 	log.InfoContext(ctx, "protocol is now active")
 	return ipc, true, true
 }
