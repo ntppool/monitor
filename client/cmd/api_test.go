@@ -33,6 +33,7 @@ func TestCheckFamilyConfig(t *testing.T) {
 	tests := []struct {
 		name       string
 		is4        bool
+		noIP       bool
 		resp       *apiv2.GetConfigResponse
 		err        func(t *testing.T) error
 		wantMonID  string
@@ -56,6 +57,8 @@ func TestCheckFamilyConfig(t *testing.T) {
 			name: "stale name", err: func(t *testing.T) error { return deletedErr(t, "old.devel.mon.ntppool.dev", false) },
 			wantMonID: "2001:db8::10", wantAnyErr: true,
 		},
+		// the family lost its address after familiesToCheck listed it
+		{name: "no address", noIP: true, wantAnyErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -68,6 +71,9 @@ func TestCheckFamilyConfig(t *testing.T) {
 			client := apiv2connect.NewMonitorServiceClient(connect.NewClient(connectinprocess.New(srv)))
 
 			st := newFakeState()
+			if tt.noIP {
+				st.clearIP(tt.is4)
+			}
 			log, buf := testLogger()
 
 			cfg, err := checkFamilyConfig(t.Context(), log, client, st, tt.is4)

@@ -258,13 +258,16 @@ func testGRPCAPI(ctx context.Context, cli *ClientCmd, log *slog.Logger) error {
 	return nil
 }
 
-// checkFamilyConfig calls GetConfig for the family's address; the family
-// is one familiesToCheck returned, so it has an address. A MonitorDeleted
-// detail for the agent's own name is logged with the advice to register
-// again, and returned wrapped around config.ErrAddressDeleted or
-// config.ErrMonitorDeleted. It doesn't change the saved state.
+// checkFamilyConfig calls GetConfig for the family's address. A
+// MonitorDeleted detail for the agent's own name is logged with the advice
+// to register again, and returned wrapped around config.ErrAddressDeleted
+// or config.ErrMonitorDeleted. It doesn't change the saved state.
 func checkFamilyConfig(ctx context.Context, log *slog.Logger, client apiv2connect.MonitorServiceClient, st agentState, is4 bool) (*apiv2.GetConfigResponse, error) {
+	// read again after familiesToCheck: the address can be gone by now
 	ipc := familyConfig(st, is4)
+	if ipc.IP == nil {
+		return nil, fmt.Errorf("%s address not configured", familyName(is4))
+	}
 
 	cfg, err := client.GetConfig(ctx, &apiv2.GetConfigRequest{MonId: ipc.IP.String()})
 	if err == nil {
