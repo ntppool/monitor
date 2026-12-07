@@ -5,10 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectinprocess"
+
+	"go.ntppool.org/common/config/depenv"
+	"go.ntppool.org/common/logger"
+
+	"go.ntppool.org/monitor/client/config"
+	"go.ntppool.org/monitor/client/config/checkconfig"
 	apiv2 "go.ntppool.org/monitor/gen/monitor/v2"
+	apiv2connect "go.ntppool.org/monitor/gen/monitor/v2/monitorv2connect"
+	"go.ntppool.org/monitor/mqttcm"
+	"go.ntppool.org/monitor/ntpdb"
 )
 
 func TestNextConfigFetch(t *testing.T) {
@@ -138,5 +153,71 @@ func TestServerOTLPLevel(t *testing.T) {
 				t.Errorf("serverOTLPLevel(%q, %v) = %v, %v; want %v, %v", tt.level, tt.debug, got, apply, tt.want, tt.wantApply)
 			}
 		})
+	}
+}
+
+// countingConfigHandler answers every GetConfig with err and counts the
+// calls.
+type countingConfigHandler struct {
+	apiv2connect.UnimplementedMonitorServiceHandler
+	err   error
+	calls atomic.Int32
+}
+
+func (h *countingConfigHandler) GetConfig(context.Context, *apiv2.GetConfigRequest) (*apiv2.GetConfigResponse, error) {
+	h.calls.Add(1)
+	return nil, h.err
+}
+
+// After a GetConfig reports the monitor deleted, the config loop doesn't
+// ask again before the session cancels it: recording the deletion is a
+// config change, and it must not start another GetConfig. A deleted
+// address takes the same path, through the reload's change.
+func TestConfigLoopStopsAfterDeletion(t *testing.T) {
+	stateDir := t.TempDir()
+	envDir := filepath.Join(stateDir, depenv.DeployDevel.String())
+	if err := os.MkdirAll(envDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// no API key, so loads make no HTTP calls
+	state := fmt.Sprintf(`{"API":{"APIKey":""},"Data":{"TLSName":%q,"IPv6":{"Status":"active","IP":"2001:db8::10"}}}`, testTLSName)
+	if err := os.WriteFile(filepath.Join(envDir, "state.json"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	log, buf := testLogger()
+	ctx = logger.NewContext(ctx, log)
+
+	appConfig, err := config.NewAppConfig(ctx, depenv.DeployDevel, stateDir, false)
+	if err != nil {
+		t.Fatalf("NewAppConfig: %v", err)
+	}
+
+	handler := &countingConfigHandler{err: deletedErr(t, testTLSName, false)}
+	srv := connect.NewServer()
+	apiv2connect.RegisterMonitorServiceHandler(srv, handler)
+	client := apiv2connect.NewMonitorServiceClient(connect.NewClient(connectinprocess.New(srv)))
+
+	ip := netip.MustParseAddr("2001:db8::10")
+	ipc := config.IPConfig{Status: ntpdb.MonitorsStatusActive, IP: &ip}
+	cmd := &monitorCmd{}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.runMonitor(ctx, ipc, false, client, checkconfig.NewConfigger(nil), appConfig, mqttcm.NewTakeoverState(), false)
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	if n := handler.calls.Load(); n != 1 {
+		t.Errorf("GetConfig called %d times, want 1\n%s", n, buf)
+	}
+	if !appConfig.MonitorDeleted() {
+		t.Errorf("monitor not marked deleted")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runMonitor did not return")
 	}
 }

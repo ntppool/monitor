@@ -346,8 +346,14 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 			cfgresp, err := fetchConfig(ctx, ipc, api)
 			var wait time.Duration
 			wait, errors = nextConfigFetch(firstRun, errors, err, len(cfgresp.GetBaseChecks()))
+			configChanged := configChangeWaiter.Done()
 			if err != nil {
-				if !handleDeletedSignal(ctx, log, is4, err, appConfig) {
+				if handleDeletedSignal(ctx, log, is4, err, appConfig) {
+					// Recording the deletion changed the config. Don't
+					// ask again for the deleted address while runFamily
+					// or the session cancels ctx.
+					configChanged = nil
+				} else {
 					log.WarnContext(ctx, "fetching config", "err", err, "monitor_ip", ipc.IP.String())
 				}
 			} else {
@@ -387,7 +393,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 			select {
 			case <-time.After(wait):
 				configChangeWaiter.Cancel() // Clean up when timer triggers
-			case <-configChangeWaiter.Done():
+			case <-configChanged:
 				log.InfoContext(ctx, "HTTP config changed, triggering immediate gRPC config fetch")
 				// Config changed, fetch immediately (continue loop with no wait)
 			case <-ctx.Done():
