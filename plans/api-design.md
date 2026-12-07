@@ -140,7 +140,7 @@ sum by ({group_by_labels}) (
 ### Available Metrics
 
 The metrics `monitor-api` exports, with their labels, are listed in
-[cmd/monitor-api/README.md](../cmd/monitor-api/README.md#prometheus-metrics).
+[the monitor API metrics reference](../METRICS.md#monitor-api).
 
 ### API Usage Examples
 

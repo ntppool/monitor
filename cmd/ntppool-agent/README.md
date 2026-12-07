@@ -32,3 +32,7 @@ Control local log verbosity with `--log-level` flag or `MONITOR_LOG_LEVEL`
 environment variable. Valid levels: debug, info, warn, error.
 
 Example: `ntppool-agent --log-level=debug --env=test monitor`
+
+## Metrics
+
+See the [ntppool-agent metrics reference](../../METRICS.md#ntppool-agent).

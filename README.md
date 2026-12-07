@@ -77,6 +77,11 @@ New monitors are initially assigned `candidate` status and promoted by the selec
 
 ## Documentation
 
+### Metrics
+
+See [METRICS.md](METRICS.md) for agent, monitor API, scorer, and selector
+metrics.
+
 ### Development Planning
 See **[plans/](plans/)** directory for comprehensive implementation planning:
 - **Design documents** - Timeless architecture descriptions
