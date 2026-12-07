@@ -312,8 +312,9 @@ func TestWaitFor(t *testing.T) {
 }
 
 // TestWaitUntilLiveMonitorDeleted: WaitUntilLive sends nothing for a
-// deleted monitor and waits until ctx ends; the agent's session cancels
-// it when the monitor is deleted.
+// deleted monitor. Without a certificate it waits until ctx ends; the
+// agent's session cancels it when the monitor is deleted. (With a
+// certificate, the JWT wait returns ErrMonitorDeleted.)
 func TestWaitUntilLiveMonitorDeleted(t *testing.T) {
 	env, cleanup := setupTestConfig(t)
 	defer cleanup()

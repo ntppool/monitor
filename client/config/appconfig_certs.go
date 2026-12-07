@@ -112,8 +112,9 @@ func (ac *appConfig) dropCertificate(ctx context.Context) error {
 // resetRegistration switches to apiKey. When the key changes from a
 // non-empty prevAPIKey, the registration of prevAPIKey ends: its
 // certificate files, the loaded certificate and the JWT token are dropped
-// first, and only then is apiKey set, so a failed drop leaves the key
-// unchanged in memory. A different API key is a new registration, possibly
+// first, and only then is apiKey set. For SetAPIKey a failed drop leaves
+// the key unchanged; load has set the key from state.json already, and
+// a later load doesn't try the drop again. A different API key is a new registration, possibly
 // with a new TLS name: its certificate comes from the api, not from the
 // files of the previous one. A deletion marker that doesn't apply to
 // apiKey is cleared; resetRegistration reports whether it cleared one.

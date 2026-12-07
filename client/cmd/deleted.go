@@ -104,10 +104,16 @@ func handleDeletedSignal(ctx context.Context, log *slog.Logger, is4 bool, err er
 	if !ipc.IsDeleted() {
 		// The family's address was replaced or removed: runFamily
 		// restarts the family, which waits until it is live again.
-		if old, ok := netip.AddrFromSlice(detail.GetIpBytes()); ok && (ipc.IP == nil || *ipc.IP != old.Unmap()) {
-			log.InfoContext(ctx, familyName(is4)+" address changed",
-				"old_ip", old.Unmap(), "ip", ipc.IP)
-			return true
+		if old, ok := netip.AddrFromSlice(detail.GetIpBytes()); ok {
+			switch {
+			case ipc.IP == nil:
+				log.InfoContext(ctx, familyName(is4)+" address removed", "old_ip", old.Unmap())
+				return true
+			case *ipc.IP != old.Unmap():
+				log.InfoContext(ctx, familyName(is4)+" address changed",
+					"old_ip", old.Unmap(), "ip", ipc.IP)
+				return true
+			}
 		}
 		log.ErrorContext(ctx, "monitor-api reports the "+familyName(is4)+" address deleted, but the api lists it as active",
 			"deleted_on", detail.GetDeletedOn().AsTime(), "ip", ipc.IP)

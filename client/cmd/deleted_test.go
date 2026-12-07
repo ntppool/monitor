@@ -692,34 +692,48 @@ func TestRunFamilyAddressReplaced(t *testing.T) {
 }
 
 // A family without an address at start waits for one, as a family that
-// loses its address does, and runs once it is live.
-func TestFamilyWorkWaitsForAddress(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+// loses its address does, and runs once it is live. With --once it
+// doesn't wait.
+func TestFamilyWorkWithoutAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		once    bool
+		wantIPs string
+		wantLog string
+	}{
+		{name: "waits", wantIPs: "[2001:db8::11]", wantLog: "IPv6 status is none, waiting for activation"},
+		{name: "once", once: true, wantIPs: "[]", wantLog: "IPv6 status is none; not waiting for activation"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
 
-	st := newFakeState()
-	st.clearIP(false)
-	st.onWait = func(f *fakeState, n int) {
-		f.setIP(false, "2001:db8::11")
-		f.setStatus(false, ntpdb.MonitorsStatusActive)
-	}
-	log, buf := testLogger()
+			st := newFakeState()
+			st.clearIP(false)
+			st.onWait = func(f *fakeState, n int) {
+				f.setIP(false, "2001:db8::11")
+				f.setStatus(false, ntpdb.MonitorsStatusActive)
+			}
+			log, buf := testLogger()
 
-	var ips []string
-	cmd := &monitorCmd{}
-	work := cmd.familyWork(log, false, st, func(ctx context.Context, ipc config.IPConfig) error {
-		ips = append(ips, ipc.IP.String())
-		cancel()
-		return nil
-	})
-	if err := work(ctx); err != nil {
-		t.Errorf("err = %v, want nil", err)
-	}
-	if fmt.Sprint(ips) != "[2001:db8::11]" {
-		t.Errorf("runs with %v, want the new address\n%s", ips, buf)
-	}
-	if !strings.Contains(buf.String(), "IPv6 status is none, waiting for activation") {
-		t.Errorf("log lacks the activation wait\n%s", buf)
+			ips := []string{}
+			cmd := &monitorCmd{Once: tt.once}
+			work := cmd.familyWork(log, false, st, func(ctx context.Context, ipc config.IPConfig) error {
+				ips = append(ips, ipc.IP.String())
+				cancel()
+				return nil
+			})
+			if err := work(ctx); err != nil {
+				t.Errorf("err = %v, want nil", err)
+			}
+			if fmt.Sprint(ips) != tt.wantIPs {
+				t.Errorf("runs with %v, want %s\n%s", ips, tt.wantIPs, buf)
+			}
+			if !strings.Contains(buf.String(), tt.wantLog) {
+				t.Errorf("log lacks %q\n%s", tt.wantLog, buf)
+			}
+		})
 	}
 }
 

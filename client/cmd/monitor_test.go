@@ -207,12 +207,16 @@ func TestConfigLoopStopsAfterDeletion(t *testing.T) {
 		done <- cmd.runMonitor(ctx, ipc, false, client, checkconfig.NewConfigger(nil), appConfig, mqttcm.NewTakeoverState(), false)
 	}()
 
-	time.Sleep(300 * time.Millisecond)
+	for handler.calls.Load() == 0 || !appConfig.MonitorDeleted() {
+		if ctx.Err() != nil {
+			t.Fatalf("no GetConfig and deletion before the timeout\n%s", buf)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// a second GetConfig would follow at once
+	time.Sleep(200 * time.Millisecond)
 	if n := handler.calls.Load(); n != 1 {
 		t.Errorf("GetConfig called %d times, want 1\n%s", n, buf)
-	}
-	if !appConfig.MonitorDeleted() {
-		t.Errorf("monitor not marked deleted")
 	}
 	cancel()
 	select {
