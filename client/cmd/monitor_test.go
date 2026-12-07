@@ -1,0 +1,45 @@
+package cmd
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestNextConfigFetch(t *testing.T) {
+	errFetch := errors.New("fetch failed")
+	errorInterval := DefaultFetchInterval / 3
+	tests := []struct {
+		name         string
+		firstRun     bool
+		failures     int
+		err          error
+		baseChecks   int
+		wantWait     time.Duration
+		wantFailures int
+	}{
+		{name: "first config", firstRun: true, baseChecks: 2, wantWait: DefaultFetchInterval},
+		{name: "first fetch fails", firstRun: true, err: errFetch, wantWait: DefaultErrorRetryBase, wantFailures: 1},
+		{name: "third fetch fails", firstRun: true, failures: 2, err: errFetch, wantWait: 3 * DefaultErrorRetryBase, wantFailures: 3},
+		{name: "first run retry is capped", firstRun: true, failures: 1000, err: errFetch, wantWait: errorInterval, wantFailures: 1001},
+		// LocalOK and the poll loop wait for base checks; an hour without
+		// them is an hour without monitoring
+		{name: "first config without base checks", firstRun: true, wantWait: DefaultErrorRetryBase, wantFailures: 1},
+		{name: "second config without base checks", firstRun: true, failures: 1, wantWait: 2 * DefaultErrorRetryBase, wantFailures: 2},
+		{name: "later fetch fails", failures: 1, err: errFetch, wantWait: errorInterval, wantFailures: 2},
+		// the previous base checks are kept
+		{name: "later config without base checks", wantWait: DefaultFetchInterval},
+		{name: "later config", baseChecks: 2, wantWait: DefaultFetchInterval},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wait, failures := nextConfigFetch(tt.firstRun, tt.failures, tt.err, tt.baseChecks)
+			if wait != tt.wantWait {
+				t.Errorf("wait = %v, want %v", wait, tt.wantWait)
+			}
+			if failures != tt.wantFailures {
+				t.Errorf("failures = %d, want %d", failures, tt.wantFailures)
+			}
+		})
+	}
+}

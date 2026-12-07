@@ -311,13 +311,9 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 
 	go func() {
 		firstRun := true
-
-		fetchInterval := DefaultFetchInterval
-		errorFetchInterval := fetchInterval / 3
 		errors := 0
 
 		for {
-			wait := fetchInterval
 			configChangeWaiter := appConfig.WaitForConfigChange(ctx)
 
 			if firstRun {
@@ -325,18 +321,11 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 			}
 
 			cfgresp, err := fetchConfig(ctx, ipc, api)
+			var wait time.Duration
+			wait, errors = nextConfigFetch(firstRun, errors, err, len(cfgresp.GetBaseChecks()))
 			if err != nil {
 				if !handleDeletedSignal(ctx, log, is4, err, appConfig) {
 					log.WarnContext(ctx, "fetching config", "err", err, "monitor_ip", ipc.IP.String())
-				}
-				errors++
-				if firstRun {
-					wait = DefaultErrorRetryBase * time.Duration(errors)
-					if wait > errorFetchInterval {
-						wait = errorFetchInterval
-					}
-				} else {
-					wait = errorFetchInterval
 				}
 			} else {
 				log.DebugContext(ctx, "client config", "cfg", cfgresp)
@@ -447,6 +436,23 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, is4 
 	}
 
 	return loop.run(ctx)
+}
+
+// nextConfigFetch returns how long the config loop waits before the next
+// GetConfig, and the count of failed fetches including this one. firstRun
+// is true until a config with base checks has arrived; until then a config
+// without base checks counts as a failed fetch, since nothing is monitored
+// without them.
+func nextConfigFetch(firstRun bool, failures int, err error, baseChecks int) (time.Duration, int) {
+	errorInterval := DefaultFetchInterval / 3
+	if err == nil && (baseChecks > 0 || !firstRun) {
+		return DefaultFetchInterval, failures
+	}
+	failures++
+	if !firstRun {
+		return errorInterval, failures
+	}
+	return min(DefaultErrorRetryBase*time.Duration(failures), errorInterval), failures
 }
 
 // pollGates waits while the protocol is inactive or another client holds
