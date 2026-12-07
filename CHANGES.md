@@ -14,7 +14,7 @@
 - The "monitor settings loaded" log line of `monitor-api` and the selector lists every setting, durations formatted as in `db settings` (`9m`, not `9m0s`). After a change, "monitor settings changed" lists only the settings that changed, with their old and new values. Before, it listed a fixed set of keys and missed changes to `trial_every`, `candidate_pool`, `promotion_window`, `health_promotions`, the `review_*` keys, `new_candidate_window` and `new_monitor_servers`.
 - Fix: `queue_live_servers` kept its last count for an IP version with no live servers left. Now that IP version has no series.
 - `queue_handout_interval_seconds` has bucket edges at 14460 and 15000 seconds, just above the 4h `interval_candidate`. Before, on-time candidate handouts fell in the 4h to 6h bucket, and `histogram_quantile` put them about an hour late.
-- `monitor-api` takes the age of an agent's MQTT status only from a retained status replayed on subscribe. A live status counts as current, so a broker that caps message expiry below the 24 hours agents set can't make every agent look offline.
+- `monitor-api` takes the age of an agent's MQTT status only from a retained status replayed on subscribe. A live status counts as current. With a broker that caps message expiry below the 24 hours agents set, agents no longer look offline all the time, only after a `monitor-api` restart or reconnect until each agent republishes its status (every 5 minutes).
 
 ### Selector
 - Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.
