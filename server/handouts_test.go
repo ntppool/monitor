@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -152,9 +153,10 @@ func TestUpdateQueueGauges(t *testing.T) {
 
 	tests := []struct {
 		name         string
+		before       []ntpdb.CountLiveServersRow // counts from an earlier update
 		db           liveServersDB
 		wantErr      bool
-		wantServers  map[string]float64
+		wantServers  map[string]float64 // every queue_live_servers series
 		wantInterval map[string]float64
 	}{
 		{
@@ -167,6 +169,17 @@ func TestUpdateQueueGauges(t *testing.T) {
 			wantInterval: map[string]float64{"active": 540, "testing": 1500, "candidate": 7200},
 		},
 		{
+			name: "IP version without live servers",
+			before: []ntpdb.CountLiveServersRow{
+				{IpVersion: ntpdb.ServersIpVersionV4, Servers: 120},
+				{IpVersion: ntpdb.ServersIpVersionV6, Servers: 30},
+			},
+			db: liveServersDB{rows: []ntpdb.CountLiveServersRow{
+				{IpVersion: ntpdb.ServersIpVersionV4, Servers: 121},
+			}},
+			wantServers: map[string]float64{"v4": 121},
+		},
+		{
 			name:    "query error",
 			db:      liveServersDB{err: errors.New("db down")},
 			wantErr: true,
@@ -174,7 +187,12 @@ func TestUpdateQueueGauges(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := &Server{db: tt.db, m: metrics.New(prometheus.NewRegistry())}
+			srv := &Server{m: metrics.New(prometheus.NewRegistry())}
+			if tt.before != nil {
+				srv.db = liveServersDB{rows: tt.before}
+				testutil.AssertNoError(t, srv.updateQueueGauges(t.Context(), settings), "earlier updateQueueGauges")
+			}
+			srv.db = tt.db
 
 			err := srv.updateQueueGauges(t.Context(), settings)
 			if tt.wantErr {
@@ -183,9 +201,16 @@ func TestUpdateQueueGauges(t *testing.T) {
 			}
 			testutil.AssertNoError(t, err, "updateQueueGauges")
 
-			for ipVersion, want := range tt.wantServers {
-				got := readMetric(t, srv.m.QueueLiveServers.WithLabelValues(ipVersion)).GetGauge().GetValue()
-				testutil.AssertEqual(t, want, got, "queue_live_servers %s", ipVersion)
+			ch := make(chan prometheus.Metric, 10)
+			srv.m.QueueLiveServers.Collect(ch)
+			close(ch)
+			gotServers := map[string]float64{}
+			for m := range ch {
+				d := readMetric(t, m)
+				gotServers[d.GetLabel()[0].GetValue()] = d.GetGauge().GetValue()
+			}
+			if !maps.Equal(gotServers, tt.wantServers) {
+				t.Errorf("queue_live_servers = %v, want %v", gotServers, tt.wantServers)
 			}
 			for status, want := range tt.wantInterval {
 				got := readMetric(t, srv.m.QueueInterval.WithLabelValues(status)).GetGauge().GetValue()

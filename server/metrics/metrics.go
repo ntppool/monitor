@@ -67,13 +67,15 @@ func New(r prometheus.Registerer) *Metrics {
 			Name: "queue_handout_interval_seconds",
 			Help: "seconds since the previous handout of the same server to the same monitor",
 			// A row is due only after its interval has passed, so on-time
-			// handouts land just above it. The edges just above 9m, 25m
-			// and 2h (interval_active, interval_testing, interval_candidate
-			// and the down-server cadence) keep histogram_quantile from
-			// smearing on-time handouts across a wide bucket.
+			// handouts land just above it. The edges just above 9m, 25m,
+			// 2h and 4h (interval_active, interval_testing, the
+			// down-server cadence and interval_candidate) keep
+			// histogram_quantile from smearing on-time handouts across a
+			// wide bucket.
 			Buckets: []float64{
 				60, 120, 300, 540, 570, 600, 660, 900, 1200, 1500, 1560, 1680, 1800,
-				2700, 3600, 5400, 7200, 7260, 7500, 8100, 10800, 14400, 21600, 28800, 43200,
+				2700, 3600, 5400, 7200, 7260, 7500, 8100, 10800, 14400, 14460, 15000,
+				21600, 28800, 43200,
 			},
 		},
 		[]string{"ip_version", "status"},

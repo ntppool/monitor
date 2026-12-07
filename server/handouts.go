@@ -68,6 +68,8 @@ func (srv *Server) updateQueueGauges(ctx context.Context, settings monitorsettin
 	if err != nil {
 		return err
 	}
+	// an IP version without live servers has no row
+	srv.m.QueueLiveServers.Reset()
 	for _, c := range counts {
 		srv.m.QueueLiveServers.WithLabelValues(string(c.IpVersion)).Set(float64(c.Servers))
 	}
