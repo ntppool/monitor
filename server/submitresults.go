@@ -62,7 +62,7 @@ func (srv *Server) SubmitResults(ctx context.Context, in SubmitResultsParam, mon
 		// a missing or deleted monitor is the caller's problem, and
 		// getMonitor logs the deleted case
 		if connect.CodeOf(err) != connect.CodeNotFound {
-			log.Error("get monitor error", "err", err)
+			log.ErrorContext(ctx, "get monitor error", "err", err)
 		}
 		return false, err
 	}
