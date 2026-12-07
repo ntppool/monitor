@@ -1,52 +1,33 @@
 # NTP Pool Monitor Changes
 
-## v4.4.0
-
-### Upgrade notes
-- Run api migration 066 with this release. It adds `new_candidate_window` (24h) to `system_settings("monitors")`; without it `monitor-api` uses the default and its settings check warns that the key is missing. A `monitor-api` from before this release reports the key as unknown until it is upgraded.
-- Deploy this release, both `monitor-api` (fast probing of new candidates, below) and the selector (candidate backfill), before the api release that starts new servers with 8 candidates. With an older selector such a server stays at 8 candidates and gains one every `trial_every`. With an older `monitor-api` its candidates are probed every `interval_candidate`, and they need about 18h instead of about 4h to have enough samples. With this release and an older api, a new server keeps getting 36 candidates from the api. Bootstrap promotes up to 5 of them at the first review, and the selector backfills them once the server is 5 short.
+## v4.3.2
 
 ### Server
-- Candidates on a `server_scores` row created within `new_candidate_window` (setting, default 24h, minimum 1h) are handed out every `interval_testing` instead of every `interval_candidate`. A new or restored server's candidates and a new monitor's first candidates reach the samples the selector needs within hours, so it can replace testing monitors that bootstrap picked from one unrepresentative first sample before they become active. Before, a candidate needed about 32h, and by then the first picks were active and replaced at most one a day. Trials of reserve rows created before that keep `interval_candidate`; a reserve row of a new server, or of a new monitor, that the selector backfills within the window gets the shorter interval too. While a new monitor's rows are within the window, backfill batches on many servers can give it the shorter interval at once. `queue_handout_interval_seconds` for candidates includes these shorter intervals.
-- `monitor-api db settings` labels `candidate_pool` plus the trials running at once as the "candidate target per server" (was "new-server candidates"), the number the selector backfills to.
-- `monitor-api db settings` compares the trials started in the last 24h with the number one trial per `trial_every` gives, and says that backfill batches and new servers come on top. Before, it called that number the most to expect.
-- `GetServers` responses tell the agent how long to wait before it polls again. `--idle-initial-delay` (default 3s, 1ms to 120s) is sent with an empty batch as the first wait of the agent's idle backoff. `--partial-batch-poll-interval` (default 0, 0 to 120s) is sent with a batch smaller than `batch_size` as the least time between the starts of two `GetServers` calls. A full batch carries neither. Both take whole milliseconds; other values stop `monitor-api` at startup. Older agents ignore both, and the defaults match what a new agent does without them. Keep the partial interval at 0 until the new metrics show a baseline; `cmd/monitor-api/README.md` lists the checks for a trial.
-- New metric `get_servers_batches_total` counts successful `GetServers` responses by `ip_version` and `outcome` (`empty`, `partial`, `full`).
+- Candidates on a server or monitor added in the last `new_candidate_window` (default 24h) are probed every `interval_testing` instead of `interval_candidate`. They have enough samples to be promoted within hours instead of about 32h.
+- `GetServers` responses tell the agent how long to wait before it polls again, set with `--idle-initial-delay` and `--partial-batch-poll-interval`. Keep the partial interval at 0 for now; `cmd/monitor-api/README.md` has the details.
+- New metric `get_servers_batches_total`.
 
 ### Selector
-- Candidate backfill: a server 5 or more candidates short of its target, `candidate_pool` plus the trials running at once (36 with the default settings), gets a batch of `reserve` rows as candidates in one review. Before, it got one every `trial_every`, and a server that lost most of its candidates took about two weeks to refill. The shortfall is counted after trial rules 1-3 in the same review.
-  - A third of the batch is random, from anywhere, so far-away monitors still show servers on anycast addresses. The rest are monitors in the server's countries, then on its continents, then anywhere. A monitor's country is the first two letters of its location, as in the api's placement.
-  - A batch takes no monitor in a /20 (IPv4) or /44 (IPv6) that already has an active, testing or candidate row on the server, and at most `monitors_per_server_limit` + 1 rows per account, so trial rule 1 doesn't move the picks back to `reserve`.
-  - The batch isn't held back by `trial_every`. It counts as a trial start, so the next single trial waits `trial_every` after it. A server less than 5 short still gets one trial every `trial_every`.
-  - Batch picks have the reasons `backfill: random` and `backfill: nearby` in `selector_status_changes_total`, and each batch logs "trial rule: backfill" with the picks per kind and the rows the caps skipped.
-- Neither a backfill batch nor the single trial start takes the row of a monitor whose candidate row on the server moved to `reserve` within `trial_every`. A monitor whose trial just ended isn't picked again at once.
-- Soft constraint violations no longer remove a working monitor without a replacement. An account limit or network diversity violation (/20 for IPv4, /44 for IPv6) on a healthy active or testing monitor with samples keeps it in place until a swap replaces it. Before, it was demoted at once, 2 to 4 per review, also when nothing could take its place.
-  - Rule 3 (testing → active) and Rule 5 (candidate → testing) swaps take these monitors first. The replacement must be healthy, have the samples for the step and pass the constraints; it doesn't have to rank better. Such a swap counts against the daily limit for health promotions (`health_promotions`, default 3), not the one performance swap a day. The demotion has the reason `replaced: limit` or `replaced: network_diversity` in `selector_status_changes_total`.
-  - When a server has more active or testing monitors than its target, these monitors are demoted first.
-  - When two active or testing monitors are in the same diversity network, only the worse one has the violation; before, both did. An active monitor keeps its place over a testing one. This is how account limits already work. A monitor with a soft violation doesn't block the promotion of the monitor that keeps its network's place.
-  - Hard violations, same subnet or same account as the server, are removed as before. An unhealthy monitor with a soft violation is demoted like any unhealthy monitor, which stops at 2 below the target; before, a violation made its removal go past that.
-- Fix: when more candidates had too few samples than trial rule 2 can move in one review (20), it moved the best ranked of them to `reserve` first. It now moves the worst ranked first, and the better ranked ones wait for a later review.
-- Fix: two candidates in the same diversity network (/20 for IPv4, /44 for IPv6) could both be promoted to testing in one review. The next review found them in conflict with each other and moved both back to candidate. That used two of the server's three daily promotions into testing and could leave it without testing monitors for most of a day. A promotion now sees the promotions made before it in the same review.
-- A server with no active monitors no longer gets promotions that break a constraint (network, account, account limit, diversity). The next review demoted such a monitor again, so the server cycled between promoting and demoting the same monitors without gaining one.
-- Fix: a Postgres deadlock or serialization failure in one server's review made the selector exit. Each server is now reviewed in its own transaction; before, up to 10 servers shared one. Such a review is rolled back and logged at ERROR, and the server is reviewed again a minute later. The new `selector_reviews_failed_total` counts them by `reason` (`deadlock`, `serialization`). Other errors still make the selector exit.
-- A review stops at the first database error, in a status change or in recording constraint violations, and is rolled back. Before, it logged the error and went on in the aborted transaction, where every later statement failed.
-- Fix: monitors that tied on every ranking key ranked in no fixed order, so which of them the selector promoted could change from one review to the next. Priority and RTT are compared in whole milliseconds, so monitors less than a millisecond apart often tied. The lower monitor id now wins a tie.
-- Fix: a candidate promoted to testing into a free slot could be promoted again in the same review to replace a testing monitor, so testing grew by fewer than were promoted. With no active monitors, a server could stay at 5 testing instead of 7.
-- Fix: a candidate couldn't replace a testing monitor in its own diversity network, though the swap moves that monitor out.
-- Fix: one rule could change a monitor that an earlier rule had already changed in the same review. A testing monitor just promoted to active could be swapped out or trimmed back to candidate, which could leave a server with no active monitors. An active monitor demoted as excess could be picked again for a swap.
+- A server 5 or more candidates short of its target gets a batch of new candidates in one review, instead of one per `trial_every`. Most are nearby monitors, a third are random.
+- A monitor whose trial just ended isn't picked for a new trial right away.
+- A healthy monitor with only an account limit or network diversity violation stays until another monitor can replace it. Before, it was demoted at once, also when nothing could take its place. When two monitors share a /20 (/44 for IPv6), only the worse one has the violation.
+- Fix: a Postgres deadlock in one server's review made the selector exit. The review is now retried a minute later and counted in `selector_reviews_failed_total`.
+- Fix: two candidates in the same /20 (/44) could both be promoted in one review and then both demoted in the next.
+- Fix: a server with no active monitors could cycle between promoting and demoting the same monitors.
+- Fix: one rule could undo a change another rule made in the same review, which could leave a server without active monitors or short of testing monitors.
+- Fix: a candidate couldn't replace a testing monitor in its own /20 (/44).
+- Fix: which of several equally ranked monitors got promoted could change from one review to the next. The lower monitor id now wins.
+- Fix: when trial rule 2 couldn't move all under-sampled candidates in one review, it moved the best ranked first. It now moves the worst first.
 
 ### Agent
-- After an empty batch the agent waits 3 seconds, or the `monitor-api` idle hint, and 1.5 times longer after each empty batch, up to 2 minutes (±30%). It keeps that pace until it gets work. Before, it started over at 3 seconds after 15 minutes of empty batches.
-- Errors back off on their own, from 3 seconds up to 2 minutes, and start over after 15 minutes as before. An error no longer resets the wait between empty batches.
-- After a partial batch the agent starts its next `GetServers` no sooner than the `monitor-api` partial interval after the start of the previous one, also when the batch failed. After a full batch it polls again at once.
-- The `ip_version` attribute on `monitor.servers_checked_total`, `monitor.ntp_queries_sent_total` and the `monitor.CheckHost` span is `v4` or `v6`, like the other agent metrics. Before, it was `ipv4` or `ipv6`. Until every agent is upgraded, queries see both values. A check of an invalid IP address is no longer counted.
-- New metric `monitor.get_servers_poll_interval`: the seconds between `GetServers` starts, by `ip_version` (`v4`, `v6`) and how the earlier call ended (`previous_outcome`: `empty`, `work`, `error`).
-- Fix: an inactive IP version whose address was removed made the agent crash at the next config change.
-- Fix: the agent checks that its IP version is active, that no other client holds its MQTT session, and the local clock before every `GetServers` call. Before, it checked the first two only when it got work or after 15 minutes of empty batches or errors, so it could take and submit a batch while another client held its session.
+- When there is no work, the agent waits longer between `GetServers` calls, from 3 seconds up to 2 minutes, and stays at that pace until it gets work. It also follows the wait times from `monitor-api`.
+- The `ip_version` attribute on `monitor.servers_checked_total`, `monitor.ntp_queries_sent_total` and the `monitor.CheckHost` span is now `v4` or `v6`, like the other agent metrics (was `ipv4`/`ipv6`). Queries see both until every agent is upgraded.
+- New metrics `monitor.get_servers_poll_interval` and `monitor.local_check_paused`.
+- Fix: the agent could crash on a config change after an inactive IP version lost its address.
+- Fix: the agent could take work while another client held its MQTT session. It now checks that its IP version is active, its MQTT session and the local clock before every `GetServers` call.
 
 ### Build
-- `go.ntppool.org/common` v0.12.1, which adds the `new_candidate_window` setting
-- `make release-snapshot` builds every archive and package into `dist/` without publishing, for example to build the agent for macOS. It replaces `scripts/run-goreleaser`, which v4.2.4 removed.
+- `make release-snapshot` builds all archives and packages into `dist/` without publishing.
 
 ## v4.3.1
 
