@@ -43,6 +43,7 @@
 - The agent drops its certificate when `ntppool-agent setup` stores a new API key, and requests a new one when the certificate is for another monitor name. A monitor registered again under a new name no longer keeps using the old certificate.
 - The message for an IP version that isn't active names its status, for example `IPv6 status is paused, waiting for activation`.
 - New metric `monitor.status`.
+- Fix: an IP version that had no address when the agent started was never monitored, even after it got one, until the agent restarted. It now waits for an address and starts when it is active.
 
 ## v4.3.2
 

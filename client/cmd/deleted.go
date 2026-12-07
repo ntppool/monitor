@@ -14,7 +14,10 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
 
+	"go.ntppool.org/common/logger"
+
 	"go.ntppool.org/monitor/client/config"
+	"go.ntppool.org/monitor/client/metrics"
 	apiv2 "go.ntppool.org/monitor/gen/monitor/v2"
 )
 
@@ -99,9 +102,9 @@ func handleDeletedSignal(ctx context.Context, log *slog.Logger, is4 bool, err er
 	}
 	ipc := familyConfig(st, is4)
 	if !ipc.IsDeleted() {
-		// setup replaced the address under the same name: runFamily
-		// restarts the family with the new one
-		if old, ok := netip.AddrFromSlice(detail.GetIpBytes()); ok && ipc.IsLive() && *ipc.IP != old.Unmap() {
+		// The family's address was replaced or removed: runFamily
+		// restarts the family, which waits until it is live again.
+		if old, ok := netip.AddrFromSlice(detail.GetIpBytes()); ok && (ipc.IP == nil || *ipc.IP != old.Unmap()) {
 			log.InfoContext(ctx, familyName(is4)+" address changed",
 				"old_ip", old.Unmap(), "ip", ipc.IP)
 			return true
@@ -180,6 +183,17 @@ func waitForNewRegistration(ctx context.Context, log *slog.Logger, st agentState
 		if ctx.Err() != nil {
 			return false
 		}
+	}
+}
+
+// familyWork returns the work for one IP family: runFamily with a logger
+// for the family.
+func (cmd *monitorCmd) familyWork(log *slog.Logger, is4 bool, st agentState, run func(ctx context.Context, ipc config.IPConfig) error) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		ipLog := log.With("ip_version", metrics.IPVersion(is4))
+		ctx = logger.NewContext(ctx, ipLog)
+		// a family without an address waits for one in runFamily
+		return cmd.runFamily(ctx, ipLog, is4, st, run)
 	}
 }
 

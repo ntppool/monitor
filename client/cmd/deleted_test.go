@@ -135,6 +135,16 @@ func (f *fakeState) setIP(is4 bool, addr string) {
 	}
 }
 
+func (f *fakeState) clearIP(is4 bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if is4 {
+		f.v4 = config.IPConfig{}
+	} else {
+		f.v6 = config.IPConfig{}
+	}
+}
+
 func (f *fakeState) setMarker(set bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -237,6 +247,24 @@ func TestHandleDeletedSignal(t *testing.T) {
 			name: "address replaced", err: func(t *testing.T) error { return deletedErr(t, testTLSName, true) },
 			reload: func(f *fakeState) error { f.setIP(false, "2001:db8::11"); return nil },
 			want:   true, reloads: 1,
+		},
+		{
+			// a new address that isn't live yet is still a new address
+			name: "address replaced, new one paused", err: func(t *testing.T) error { return deletedErr(t, testTLSName, true) },
+			reload: func(f *fakeState) error {
+				f.setIP(false, "2001:db8::11")
+				f.setStatus(false, ntpdb.MonitorsStatusPaused)
+				return nil
+			},
+			want: true, reloads: 1,
+		},
+		{
+			name: "address removed", err: func(t *testing.T) error { return deletedErr(t, testTLSName, true) },
+			reload: func(f *fakeState) error {
+				f.clearIP(false)
+				return nil
+			},
+			want: true, reloads: 1,
 		},
 		{
 			name: "servers disagree", err: func(t *testing.T) error { return deletedErr(t, testTLSName, true) },
@@ -650,6 +678,38 @@ func TestRunFamilyAddressReplaced(t *testing.T) {
 	}
 	if fmt.Sprint(ips) != "[2001:db8::10 2001:db8::11]" {
 		t.Errorf("runs with %v, want the old and then the new address", ips)
+	}
+}
+
+// A family without an address at start waits for one, as a family that
+// loses its address does, and runs once it is live.
+func TestFamilyWorkWaitsForAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	st := newFakeState()
+	st.clearIP(false)
+	st.onWait = func(f *fakeState, n int) {
+		f.setIP(false, "2001:db8::11")
+		f.setStatus(false, ntpdb.MonitorsStatusActive)
+	}
+	log, buf := testLogger()
+
+	var ips []string
+	cmd := &monitorCmd{}
+	work := cmd.familyWork(log, false, st, func(ctx context.Context, ipc config.IPConfig) error {
+		ips = append(ips, ipc.IP.String())
+		cancel()
+		return nil
+	})
+	if err := work(ctx); err != nil {
+		t.Errorf("err = %v, want nil", err)
+	}
+	if fmt.Sprint(ips) != "[2001:db8::11]" {
+		t.Errorf("runs with %v, want the new address\n%s", ips, buf)
+	}
+	if !strings.Contains(buf.String(), "IPv6 status is none, waiting for activation") {
+		t.Errorf("log lacks the activation wait\n%s", buf)
 	}
 }
 

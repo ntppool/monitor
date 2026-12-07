@@ -198,8 +198,7 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 		// results while another client holds our session.
 		takeoverState := mqttcm.NewTakeoverState()
 
-		for ix, ipc := range []config.IPConfig{cli.Config.IPv4(), cli.Config.IPv6()} {
-			is4 := ix == 0
+		for _, is4 := range []bool{true, false} {
 			if is4 && !cli.IPv4 {
 				log.DebugContext(ctx, "skipping IPv4 monitor")
 				continue
@@ -208,24 +207,12 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 				log.DebugContext(ctx, "skipping IPv6 monitor")
 				continue
 			}
-			ipVersion := metrics.IPVersion(is4)
 
-			works = append(works, func(ctx context.Context) error {
-				// Create a new logger instance for this goroutine to avoid shared state
-				ipLog := log.With("ip_version", ipVersion)
-				ctx = logger.NewContext(ctx, ipLog)
-
-				if ipc.IP == nil {
-					ipLog.ErrorContext(ctx, "not configured")
-					return nil
-				}
-
-				return cmd.runFamily(ctx, ipLog, is4, cli.Config, func(ctx context.Context, ipc config.IPConfig) error {
-					err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState)
-					ipLog.DebugContext(ctx, "monitor done", "err", err)
-					return err
-				})
-			})
+			works = append(works, cmd.familyWork(log, is4, cli.Config, func(ctx context.Context, ipc config.IPConfig) error {
+				err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState)
+				logger.FromContext(ctx).DebugContext(ctx, "monitor done", "err", err)
+				return err
+			}))
 		}
 
 		works = append(works, func(ctx context.Context) error {
