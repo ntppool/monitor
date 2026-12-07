@@ -126,11 +126,14 @@ func (ac *appConfig) MarkMonitorDeleted(ctx context.Context, tlsName string) err
 	if !set {
 		return nil
 	}
-	logger.FromContext(ctx).DebugContext(ctx, "monitor marked deleted", "tls_name", tlsName)
 
 	err := ac.save()
 	ac.notifyConfigChange()
-	return err
+	if err != nil {
+		return err
+	}
+	logger.FromContext(ctx).DebugContext(ctx, "monitor marked deleted", "tls_name", tlsName)
+	return nil
 }
 
 // Reload loads state.json and the HTTP config again.

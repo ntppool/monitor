@@ -1,16 +1,20 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"go.ntppool.org/common/config/depenv"
+	"go.ntppool.org/common/logger"
 	"go.ntppool.org/monitor/ntpdb"
 )
 
@@ -413,27 +417,50 @@ func TestStatusByFamily(t *testing.T) {
 	}
 }
 
+// TestHTTPConfigBothDeletedSaveError: when state.json can't be written,
+// the marker applies in memory, the error is returned, and the agent
+// doesn't log that the monitor was marked deleted.
 func TestHTTPConfigBothDeletedSaveError(t *testing.T) {
-	env, cleanup := setupTestConfig(t)
-	defer cleanup()
-
-	env.api.SetConfigResponse(deletedTestConfig("deleted", "deleted"))
-	if err := env.cfg.SetAPIKey("key-a"); err != nil {
-		t.Fatalf("SetAPIKey: %v", err)
+	const markedLog = "all addresses deleted, monitor marked deleted"
+	tests := []struct {
+		name      string
+		saveFails bool
+	}{
+		{name: "saved"},
+		{name: "save fails", saveFails: true},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, cleanup := setupTestConfig(t)
+			defer cleanup()
 
-	// state.json can't be written
-	stateDir := filepath.Join(env.tmpDir, env.cfg.Env().String())
-	if err := os.Chmod(stateDir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+			env.api.SetConfigResponse(deletedTestConfig("deleted", "deleted"))
+			if err := env.cfg.SetAPIKey("key-a"); err != nil {
+				t.Fatalf("SetAPIKey: %v", err)
+			}
 
-	if _, err := env.cfg.LoadAPIAppConfig(env.ctx); err == nil {
-		t.Errorf("LoadAPIAppConfig: no error when saving the marker failed")
-	}
-	if !env.cfg.MonitorDeleted() {
-		t.Errorf("MonitorDeleted() = false, want the in-memory marker")
+			if tt.saveFails {
+				// state.json can't be written
+				stateDir := filepath.Join(env.tmpDir, env.cfg.Env().String())
+				if err := os.Chmod(stateDir, 0o500); err != nil {
+					t.Fatalf("chmod: %v", err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+			}
+
+			var buf bytes.Buffer
+			ctx := logger.NewContext(env.ctx, slog.New(slog.NewTextHandler(&buf, nil)))
+			_, err := env.cfg.LoadAPIAppConfig(ctx)
+			if (err != nil) != tt.saveFails {
+				t.Errorf("LoadAPIAppConfig err = %v, want error %v", err, tt.saveFails)
+			}
+			if !env.cfg.MonitorDeleted() {
+				t.Errorf("MonitorDeleted() = false, want the marker")
+			}
+			if got := strings.Contains(buf.String(), markedLog); got == tt.saveFails {
+				t.Errorf("logged %q: %v, want %v\n%s", markedLog, got, !tt.saveFails, buf.String())
+			}
+		})
 	}
 }
 

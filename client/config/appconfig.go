@@ -691,10 +691,10 @@ func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool
 	// that reloads from disk sees the marker; its notification covers the
 	// data and certificate changes too.
 	if allDeleted && !ac.MonitorDeleted() {
-		log.InfoContext(ctx, "all addresses deleted, monitor marked deleted", "tls_name", newTLSName)
 		if err := ac.MarkMonitorDeleted(ctx, newTLSName); err != nil {
 			return dataChanged, fmt.Errorf("saving state after marking monitor deleted: %w", err)
 		}
+		log.InfoContext(ctx, "all addresses deleted, monitor marked deleted", "tls_name", newTLSName)
 	} else if dataChanged || certSaved {
 		ac.notifyConfigChange()
 	}
