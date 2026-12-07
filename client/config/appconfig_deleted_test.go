@@ -371,6 +371,20 @@ func TestStatusByFamily(t *testing.T) {
 			ipv6: IPConfig{},
 			want: map[string]string{"v4": "paused"},
 		},
+		{
+			// status isn't one of METRICS.md's values; report nothing
+			name: "IPv6 without status",
+			ipv4: IPConfig{Status: ntpdb.MonitorsStatusActive, IP: &v4},
+			ipv6: IPConfig{IP: &v6},
+			want: map[string]string{"v4": "active"},
+		},
+		{
+			name:   "IPv6 without status, marker",
+			ipv4:   IPConfig{Status: ntpdb.MonitorsStatusActive, IP: &v4},
+			ipv6:   IPConfig{IP: &v6},
+			marker: true,
+			want:   map[string]string{"v4": "deleted", "v6": "deleted"},
+		},
 	}
 
 	for _, tt := range tests {

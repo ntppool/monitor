@@ -87,8 +87,9 @@ func (ac *appConfig) MonitorDeleted() bool {
 	return ok
 }
 
-// statusByFamily returns the status of each family that has a valid IP, keyed
-// by ip_version. Both families report deleted while the marker applies.
+// statusByFamily returns the status of each family that has a valid IP and
+// a status, keyed by ip_version. Both families report deleted while the
+// marker applies.
 func (ac *appConfig) statusByFamily() map[string]string {
 	ac.lock.RLock()
 	defer ac.lock.RUnlock()
@@ -105,6 +106,9 @@ func (ac *appConfig) statusByFamily() map[string]string {
 		status := string(f.ipc.Status)
 		if monitorDeleted {
 			status = string(ntpdb.MonitorsStatusDeleted)
+		}
+		if status == "" {
+			continue
 		}
 		out[metrics.IPVersion(f.is4)] = status
 	}
