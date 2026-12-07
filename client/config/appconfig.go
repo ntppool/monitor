@@ -733,14 +733,8 @@ func (ac *appConfig) SetAPIKey(apiKey string) error {
 	ac.loadMu.Lock()
 	defer ac.loadMu.Unlock()
 
-	// Check if API key is actually changing
-	ac.lock.Lock()
-	prevAPIKey := ac.API.APIKey
-	ac.API.APIKey = apiKey
-	ac.clearStaleMarkerLocked()
-	ac.lock.Unlock()
-
-	if err := ac.dropCertificateForNewKey(context.Background(), prevAPIKey, apiKey); err != nil {
+	prevAPIKey := ac.APIKey()
+	if _, err := ac.resetRegistration(context.Background(), prevAPIKey, apiKey); err != nil {
 		return err
 	}
 

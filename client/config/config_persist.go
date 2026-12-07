@@ -119,13 +119,10 @@ func (ac *appConfig) load(ctx context.Context) error {
 		return err
 	}
 
-	// A marker set under another API key (new setup) no longer applies
-	ac.lock.Lock()
-	markerCleared := ac.clearStaleMarkerLocked()
-	apiKey := ac.API.APIKey
-	ac.lock.Unlock()
-
-	if err := ac.dropCertificateForNewKey(ctx, prevAPIKey, apiKey); err != nil {
+	// A new key on disk (setup in another process) is a new registration.
+	// loadFromDisk has set it in memory already.
+	markerCleared, err := ac.resetRegistration(ctx, prevAPIKey, ac.APIKey())
+	if err != nil {
 		return err
 	}
 

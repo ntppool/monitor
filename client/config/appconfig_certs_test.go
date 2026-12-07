@@ -845,3 +845,46 @@ func TestConcurrentReloadsKeepCertificate(t *testing.T) {
 		cleanup()
 	}
 }
+
+// TestSetAPIKeyDropFails: when the certificate of the previous key can't
+// be removed, SetAPIKey keeps the previous key in memory and in
+// state.json, so the two agree and setup can be run again.
+func TestSetAPIKeyDropFails(t *testing.T) {
+	tests := []struct {
+		name      string
+		blockDrop bool
+		wantErr   bool
+		wantKey   string
+	}{
+		{name: "drop works", wantKey: "key-b"},
+		{name: "drop fails", blockDrop: true, wantErr: true, wantKey: "key-a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, cleanup := setupTestConfig(t)
+			defer cleanup()
+			if err := env.cfg.SetAPIKey("key-a"); err != nil {
+				t.Fatalf("SetAPIKey: %v", err)
+			}
+			stateDir := filepath.Join(env.tmpDir, depenv.DeployDevel.String())
+			if tt.blockDrop {
+				// a non-empty directory can't be removed with os.Remove
+				certPath := filepath.Join(stateDir, "cert.pem")
+				if err := os.MkdirAll(filepath.Join(certPath, "x"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := env.cfg.SetAPIKey("key-b")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("SetAPIKey err = %v, want error %v", err, tt.wantErr)
+			}
+			if got := env.cfg.APIKey(); got != tt.wantKey {
+				t.Errorf("key in memory = %q, want %q", got, tt.wantKey)
+			}
+			if got := newSecondConfig(t, env).APIKey(); got != tt.wantKey {
+				t.Errorf("key in state.json = %q, want %q", got, tt.wantKey)
+			}
+		})
+	}
+}

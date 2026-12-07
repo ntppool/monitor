@@ -109,16 +109,24 @@ func (ac *appConfig) dropCertificate(ctx context.Context) error {
 	return firstErr
 }
 
-// dropCertificateForNewKey drops the certificate when the API key changed
-// from a non-empty prevAPIKey. A different API key is a new registration,
-// possibly with a new TLS name: its certificate comes from the api, not
-// from the files of the previous one.
-func (ac *appConfig) dropCertificateForNewKey(ctx context.Context, prevAPIKey, apiKey string) error {
-	if prevAPIKey == "" || prevAPIKey == apiKey {
-		return nil
+// resetRegistration switches to apiKey. When the key changes from a
+// non-empty prevAPIKey, the registration of prevAPIKey ends: its
+// certificate files, the loaded certificate and the JWT token are dropped
+// first, and only then is apiKey set, so a failed drop leaves the key
+// unchanged in memory. A different API key is a new registration, possibly
+// with a new TLS name: its certificate comes from the api, not from the
+// files of the previous one. A deletion marker that doesn't apply to
+// apiKey is cleared; resetRegistration reports whether it cleared one.
+// The caller holds loadMu.
+func (ac *appConfig) resetRegistration(ctx context.Context, prevAPIKey, apiKey string) (bool, error) {
+	if prevAPIKey != "" && prevAPIKey != apiKey {
+		if err := ac.dropCertificate(ctx); err != nil {
+			return false, fmt.Errorf("dropping certificate for the previous API key: %w", err)
+		}
 	}
-	if err := ac.dropCertificate(ctx); err != nil {
-		return fmt.Errorf("dropping certificate for the previous API key: %w", err)
-	}
-	return nil
+
+	ac.lock.Lock()
+	defer ac.lock.Unlock()
+	ac.API.APIKey = apiKey
+	return ac.clearStaleMarkerLocked(), nil
 }
