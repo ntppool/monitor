@@ -43,9 +43,14 @@ import (
 // status message expires.
 const staleAfter = 15 * time.Minute
 
+// monitorLookup finds the monitors of a TLS name.
+type monitorLookup interface {
+	GetMonitorsTLSName(ctx context.Context, tlsName pgtype.Text) ([]ntpdb.Monitor, error)
+}
+
 type server struct {
 	cm     *autopaho.ConnectionManager
-	db     *ntpdb.Queries
+	db     monitorLookup
 	dbconn *pgxpool.Pool
 	log    *slog.Logger
 
@@ -187,6 +192,13 @@ func (mqs *server) MQTTStatusHandler(p *paho.Publish) {
 		"retain", p.Retain, "updated_mq", status.UpdatedMQ,
 		"message_expiry", status.MessageExpiry, "expiry_left", expiryLeft)
 
+	// The query doesn't depend on the clients map, so it runs before the
+	// lock: scrapes and /monitors/online don't wait for it.
+	var mons []ntpdb.Monitor
+	if status.Online && mqs.db != nil { // for running tests without the DB
+		mons = mqs.monitors(name)
+	}
+
 	mqs.cmux.Lock()
 	defer mqs.cmux.Unlock()
 
@@ -210,41 +222,44 @@ func (mqs *server) MQTTStatusHandler(p *paho.Publish) {
 		cs.Version = status.Version
 		cs.UpdatedMQ = status.UpdatedMQ
 
-		ctx := context.Background()
-
-		if mqs.db != nil { // for running tests without the DB
-			mons, err := mqs.db.GetMonitorsTLSName(ctx, pgtype.Text{String: name, Valid: true})
-			if err != nil {
-				mqs.log.Error("fetching monitor details", "err", err, "tls_name", name)
-			} else {
-				mqs.log.Debug("fetched monitor data", "tls_name", name, "monitor_count", len(mons))
-				for i, m := range mons {
-					ipVer := "invalid"
-					if m.IpVersion.Valid {
-						ipVer = m.IpVersion.MonitorsIpVersion.String()
-					}
-					mqs.log.Debug("monitor entry",
-						"index", i,
-						"id", m.ID,
-						"hostname", m.Hostname,
-						"ip_version", ipVer,
-						"status", string(m.Status))
-				}
-			}
-			if len(mons) > 0 {
-				cs.Data = mons
-				cs.Name = mons[0].TlsName.String
-			} else {
-				mqs.log.Debug("no monitors found for TLS name", "tls_name", name)
-			}
+		if len(mons) > 0 {
+			cs.Data = mons
+			cs.Name = mons[0].TlsName.String
 		}
-
 	} else {
 		cs.Online = false
 	}
 
 	// mqs.log.Debug("new status", "cs", cs, "status", status)
 	// mqs.log.Info("new map", "clients", mqs.clients)
+}
+
+// monitors returns the monitors of a TLS name, or nil when the query fails
+// or finds none.
+func (mqs *server) monitors(name string) []ntpdb.Monitor {
+	ctx := context.Background()
+	mons, err := mqs.db.GetMonitorsTLSName(ctx, pgtype.Text{String: name, Valid: true})
+	if err != nil {
+		mqs.log.Error("fetching monitor details", "err", err, "tls_name", name)
+		return nil
+	}
+	mqs.log.Debug("fetched monitor data", "tls_name", name, "monitor_count", len(mons))
+	for i, m := range mons {
+		ipVer := "invalid"
+		if m.IpVersion.Valid {
+			ipVer = m.IpVersion.MonitorsIpVersion.String()
+		}
+		mqs.log.Debug("monitor entry",
+			"index", i,
+			"id", m.ID,
+			"hostname", m.Hostname,
+			"ip_version", ipVer,
+			"status", string(m.Status))
+	}
+	if len(mons) == 0 {
+		mqs.log.Debug("no monitors found for TLS name", "tls_name", name)
+	}
+	return mons
 }
 
 // connectedCollector exports monitors_connected from the client list when

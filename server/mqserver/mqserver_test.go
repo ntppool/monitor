@@ -1,6 +1,7 @@
 package mqserver
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.golang/paho"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"go.ntppool.org/common/config/depenv"
@@ -269,5 +271,59 @@ func TestCollectBeforeMQTTRouter(t *testing.T) {
 	}
 	if n := countSeries(t, reg, "monitors_connected"); n != 0 {
 		t.Errorf("monitors_connected has %d series, want 0", n)
+	}
+}
+
+// blockingMonitors is a monitor lookup that waits for release.
+type blockingMonitors struct {
+	entered chan struct{}
+	release chan struct{}
+	mons    []ntpdb.Monitor
+}
+
+func (b *blockingMonitors) GetMonitorsTLSName(context.Context, pgtype.Text) ([]ntpdb.Monitor, error) {
+	close(b.entered)
+	<-b.release
+	return b.mons, nil
+}
+
+// The status handler doesn't hold the clients lock while it queries the
+// database, so scrapes and /monitors/online don't wait for the query.
+func TestStatusHandlerQueryOutsideLock(t *testing.T) {
+	tests := []struct {
+		name string
+		mons []ntpdb.Monitor
+	}{
+		{"one monitor", []ntpdb.Monitor{{ID: 1, TlsName: pgtype.Text{String: "uspao-abc.test", Valid: true}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := &blockingMonitors{entered: make(chan struct{}), release: make(chan struct{}), mons: tt.mons}
+			mqs := &server{clients: map[string]*client{}, db: db, log: slog.Default()}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				publishStatus(t, mqs, mqttcm.StatusMessage{Online: true}, nil)
+			}()
+
+			<-db.entered
+			locked := mqs.cmux.TryLock()
+			if locked {
+				mqs.cmux.Unlock()
+			}
+			close(db.release)
+			<-done
+			if !locked {
+				t.Error("clients lock held during the monitor query")
+			}
+
+			mqs.cmux.RLock()
+			defer mqs.cmux.RUnlock()
+			cs := mqs.clients["uspao-abc"]
+			if cs == nil || len(cs.Data) != len(tt.mons) || cs.Name != tt.mons[0].TlsName.String {
+				t.Errorf("client = %+v, want the queried monitors", cs)
+			}
+		})
 	}
 }
