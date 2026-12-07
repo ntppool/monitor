@@ -904,10 +904,12 @@ func (sl *Selector) applySelectionRules(
 	record(rule2Changes)
 	state = sl.updateWorkingCountsForChanges(state, rule2Changes)
 
-	// Count demotions so far for Rule 1.5
+	// Rule 2's active demotions use the active removal limit before Rule
+	// 1.5. Rule 1's blocks don't, for either rule: a blocked row leaves
+	// whatever the limit.
 	demotionsSoFar := 0
-	for _, change := range allChanges {
-		if change.fromStatus == ntpdb.ServerScoresStatusActive && change.toStatus != ntpdb.ServerScoresStatusActive {
+	for _, change := range rule2Changes {
+		if change.fromStatus == ntpdb.ServerScoresStatusActive {
 			demotionsSoFar++
 		}
 	}

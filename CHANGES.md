@@ -21,6 +21,7 @@
 - Fix: a server that started a review without testing monitors could end it with more testing monitors than its target, until the next review demoted the extra ones.
 - Fix: an active or testing monitor in the server's own account or subnet that was also over its account's limit got a `limit` violation and stayed until a swap replaced it. It now gets the `account` or `network_same_subnet` violation and is paused.
 - Fix: an active or testing monitor in the server's own account or subnet still took one of its account's slots while it was paused, so another monitor of the account got a `limit` violation and the account ended the review one monitor below its limit.
+- Fix: on a server with more active monitors than its target, active monitors of globally paused monitors used up the review's active demotion limit when they were removed, so the excess active monitors stayed until the next review.
 - Fix: a free testing slot could be filled with an unhealthy candidate, which the next review demoted again, using the server's daily promotions. Candidates that are unhealthy now only fill testing slots on a server without testing monitors.
 
 ### Agent

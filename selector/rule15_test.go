@@ -507,3 +507,101 @@ func TestRule15_DemotesAfterRule2(t *testing.T) {
 		})
 	}
 }
+
+// Rule 1's blocks don't use Rule 1.5's removal limit, as they don't use
+// Rule 2's: blocked rows leave immediately, whatever the limit. Before,
+// with 3 active rows of globally paused monitors the limit of 3 was used
+// up by Rule 1, and the excess active rows stayed until the next review.
+func TestRule15_DemotesAfterRule1Blocks(t *testing.T) {
+	ctx := context.Background()
+	s := &Selector{
+		log: slog.Default(),
+	}
+
+	tests := []struct {
+		name    string
+		healthy int  // healthy active rows; 3 more are blocked
+		silent  bool // one more active row without samples, for Rule 2
+	}{
+		// 8 active after Rule 1: Rule 1.5 demotes 1
+		{name: "one excess", healthy: 8},
+		// 9 active after Rule 1: Rule 1.5 demotes 2
+		{name: "two excess", healthy: 9},
+		// Rule 2 demotes the silent row, then Rule 1.5 1 more
+		{name: "one excess after Rule 2", healthy: 8, silent: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var rows []evaluatedMonitor
+			for i := 0; i < tt.healthy; i++ {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           int64(i + 1),
+						ServerStatus: ntpdb.ServerScoresStatusActive,
+						GlobalStatus: ntpdb.MonitorsStatusActive,
+						Priority:     10 + i,
+						IsHealthy:    true,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: candidateIn,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+			if tt.silent {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           19,
+						ServerStatus: ntpdb.ServerScoresStatusActive,
+						GlobalStatus: ntpdb.MonitorsStatusActive,
+					},
+					recommendedState: candidateOut,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+			// 3 blocked rows raise the removal limits to 3
+			for i := 0; i < 3; i++ {
+				rows = append(rows, evaluatedMonitor{
+					monitor: monitorCandidate{
+						ID:           int64(20 + i),
+						ServerStatus: ntpdb.ServerScoresStatusActive,
+						GlobalStatus: ntpdb.MonitorsStatusPaused,
+						IsHealthy:    true,
+						HasMetrics:   true,
+						Count:        100,
+					},
+					recommendedState: candidateBlock,
+					currentViolation: &constraintViolation{Type: violationNone},
+				})
+			}
+
+			changes := s.applySelectionRules(ctx, rows, &serverInfo{ID: 1982}, map[int64]*accountLimit{},
+				s.promotionBudgetFor(ntpdb.GetServerPromotionCountsRow{}, rows))
+			for _, c := range changes {
+				t.Logf("change: monitor %d %s -> %s (%s)", c.monitorID, c.fromStatus, c.toStatus, c.reason)
+			}
+
+			if n := countChanges(changes, ntpdb.ServerScoresStatusActive, ntpdb.ServerScoresStatusCandidate, ""); n != 3 {
+				t.Errorf("Rule 1 blocks = %d, want 3", n)
+			}
+			active := 0
+			for _, em := range rows {
+				if em.monitor.ServerStatus == ntpdb.ServerScoresStatusActive {
+					active++
+				}
+			}
+			for _, c := range changes {
+				if c.fromStatus == ntpdb.ServerScoresStatusActive {
+					active--
+				}
+				if c.toStatus == ntpdb.ServerScoresStatusActive {
+					active++
+				}
+			}
+			if active != 7 {
+				t.Errorf("active after the review = %d, want 7", active)
+			}
+		})
+	}
+}
