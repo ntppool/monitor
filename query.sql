@@ -474,10 +474,18 @@ SELECT s.ip_version::text AS ip_version, ss.status, count(*)::bigint AS rows
   ORDER BY s.ip_version, ss.status;
 
 -- name: GetSettingsMonitorLoad :many
--- Per IP version: the active and testing monitors, and the candidate rows
--- per monitor (average and max over those monitors).
+-- Per IP version: the active and testing monitors, and their candidate
+-- probes per hour (average and max over those monitors). As in GetServers,
+-- a candidate row created within new_candidate_window is probed every
+-- interval_testing, other candidate rows every interval_candidate. A
+-- monitor's rows for an address it no longer has, and deleted monitors,
+-- aren't counted.
 WITH candidates AS (
-    SELECT ss.monitor_id, count(*) AS candidates
+    SELECT ss.monitor_id,
+        sum(3600 / CASE
+            WHEN ss.created_on > NOW() - make_interval(secs => sqlc.arg('new_candidate_seconds')::float8)
+            THEN sqlc.arg('interval_seconds_testing')::float8
+            ELSE sqlc.arg('interval_seconds_candidate')::float8 END) AS probes_per_hour
       FROM server_scores ss
       INNER JOIN servers s ON s.id = ss.server_id
       INNER JOIN monitors cm ON cm.id = ss.monitor_id
@@ -489,12 +497,14 @@ WITH candidates AS (
 SELECT m.ip_version::text AS ip_version,
     (count(*) FILTER (WHERE m.status = 'active'))::bigint AS active_monitors,
     (count(*) FILTER (WHERE m.status = 'testing'))::bigint AS testing_monitors,
-    coalesce(avg(coalesce(c.candidates, 0)), 0)::float8 AS candidates_avg,
-    coalesce(max(c.candidates), 0)::bigint AS candidates_max
+    coalesce(avg(coalesce(c.probes_per_hour, 0)), 0)::float8 AS candidate_probes_avg,
+    coalesce(max(c.probes_per_hour), 0)::float8 AS candidate_probes_max
   FROM monitors m
   LEFT JOIN candidates c ON c.monitor_id = m.id
   WHERE m.type = 'monitor'
     AND m.status IN ('active', 'testing')
+    AND m.is_current IS TRUE
+    AND m.deleted_on IS NULL
     AND m.ip_version IS NOT NULL
   GROUP BY m.ip_version
   ORDER BY m.ip_version;

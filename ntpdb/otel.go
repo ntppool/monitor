@@ -695,12 +695,13 @@ func (_d QuerierTxWithTracing) GetServersMonitorReview(ctx context.Context) (ia1
 }
 
 // GetSettingsMonitorLoad implements QuerierTx
-func (_d QuerierTxWithTracing) GetSettingsMonitorLoad(ctx context.Context) (ga1 []GetSettingsMonitorLoadRow, err error) {
+func (_d QuerierTxWithTracing) GetSettingsMonitorLoad(ctx context.Context, arg GetSettingsMonitorLoadParams) (ga1 []GetSettingsMonitorLoadRow, err error) {
 	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetSettingsMonitorLoad")
 	defer func() {
 		if _d._spanDecorator != nil {
 			_d._spanDecorator(_span, map[string]interface{}{
-				"ctx": ctx}, map[string]interface{}{
+				"ctx": ctx,
+				"arg": arg}, map[string]interface{}{
 				"ga1": ga1,
 				"err": err})
 		} else if err != nil {
@@ -719,7 +720,7 @@ func (_d QuerierTxWithTracing) GetSettingsMonitorLoad(ctx context.Context) (ga1 
 
 		_span.End()
 	}()
-	return _d.QuerierTx.GetSettingsMonitorLoad(ctx)
+	return _d.QuerierTx.GetSettingsMonitorLoad(ctx, arg)
 }
 
 // GetSettingsPromotions implements QuerierTx

@@ -61,9 +61,13 @@ type Querier interface {
 	GetServerScore(ctx context.Context, arg GetServerScoreParams) (ServerScore, error)
 	GetServers(ctx context.Context, arg GetServersParams) ([]GetServersRow, error)
 	GetServersMonitorReview(ctx context.Context) ([]int64, error)
-	// Per IP version: the active and testing monitors, and the candidate rows
-	// per monitor (average and max over those monitors).
-	GetSettingsMonitorLoad(ctx context.Context) ([]GetSettingsMonitorLoadRow, error)
+	// Per IP version: the active and testing monitors, and their candidate
+	// probes per hour (average and max over those monitors). As in GetServers,
+	// a candidate row created within new_candidate_window is probed every
+	// interval_testing, other candidate rows every interval_candidate. A
+	// monitor's rows for an address it no longer has, and deleted monitors,
+	// aren't counted.
+	GetSettingsMonitorLoad(ctx context.Context, arg GetSettingsMonitorLoadParams) ([]GetSettingsMonitorLoadRow, error)
 	// Per IP version and boundary: the promotions within the window, counted
 	// like GetServerPromotionCounts, the most on one server, and the servers
 	// with at least budget promotions.

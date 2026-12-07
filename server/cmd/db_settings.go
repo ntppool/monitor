@@ -79,7 +79,9 @@ type ipLoad struct {
 	} `json:"promotions"`
 
 	// CandidateProbesPerHour is the candidate probes per active or
-	// testing monitor and hour: its candidate rows / interval_candidate.
+	// testing monitor and hour: its candidate rows created within
+	// new_candidate_window / interval_testing, plus its other candidate
+	// rows / interval_candidate.
 	CandidateProbesPerHour struct {
 		Avg float64 `json:"avg"`
 		Max float64 `json:"max"`
@@ -131,13 +133,9 @@ func buildSettingsReport(ctx context.Context, q ntpdb.Querier) (settingsReport, 
 	}
 	s := stored.WithDefaults()
 
-	load, err := collectLoad(ctx, q, s)
+	load, servers, err := collectLoad(ctx, q, s)
 	if err != nil {
 		return settingsReport{}, err
-	}
-	servers := make(map[string]int64, len(load))
-	for _, l := range load {
-		servers[l.IPVersion] = l.Servers
 	}
 
 	r := settingsReport{
@@ -160,8 +158,9 @@ func buildSettingsReport(ctx context.Context, q ntpdb.Querier) (settingsReport, 
 }
 
 // collectLoad reads the load per IP version, with the parameters of s (the
-// settings the selector uses).
-func collectLoad(ctx context.Context, q ntpdb.Querier, s monitorsettings.MonitorSettings) ([]ipLoad, error) {
+// settings the selector uses), and the live servers per IP version. An IP
+// version without live servers isn't in the servers map.
+func collectLoad(ctx context.Context, q ntpdb.Querier, s monitorsettings.MonitorSettings) ([]ipLoad, map[string]int64, error) {
 	byVersion := map[string]*ipLoad{}
 	get := func(v string) *ipLoad {
 		l, ok := byVersion[v]
@@ -177,9 +176,11 @@ func collectLoad(ctx context.Context, q ntpdb.Querier, s monitorsettings.Monitor
 
 	serverRows, err := q.GetSettingsServerLoad(ctx, selector.BootstrapModeLimit)
 	if err != nil {
-		return nil, fmt.Errorf("counting servers: %w", err)
+		return nil, nil, fmt.Errorf("counting servers: %w", err)
 	}
+	servers := make(map[string]int64, len(serverRows))
 	for _, row := range serverRows {
+		servers[row.IpVersion] = row.Servers
 		l := get(row.IpVersion)
 		l.Servers = row.Servers
 		l.BootstrapServers = row.BootstrapServers
@@ -192,27 +193,31 @@ func collectLoad(ctx context.Context, q ntpdb.Querier, s monitorsettings.Monitor
 
 	statusRows, err := q.GetSettingsStatusCounts(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("counting server_scores rows: %w", err)
+		return nil, nil, fmt.Errorf("counting server_scores rows: %w", err)
 	}
 	for _, row := range statusRows {
 		get(row.IpVersion).Rows[string(row.Status)] = row.Rows
 	}
 
-	monitorRows, err := q.GetSettingsMonitorLoad(ctx)
+	monitorRows, err := q.GetSettingsMonitorLoad(ctx, ntpdb.GetSettingsMonitorLoadParams{
+		NewCandidateSeconds:      s.NewCandidateWindow.Seconds(),
+		IntervalSecondsTesting:   s.IntervalTesting.Seconds(),
+		IntervalSecondsCandidate: s.IntervalCandidate.Seconds(),
+	})
 	if err != nil {
-		return nil, fmt.Errorf("counting monitors: %w", err)
+		return nil, nil, fmt.Errorf("counting monitors: %w", err)
 	}
 	for _, row := range monitorRows {
 		l := get(row.IpVersion)
 		l.ActiveMonitors = row.ActiveMonitors
 		l.TestingMonitors = row.TestingMonitors
-		l.CandidateProbesPerHour.Avg = row.CandidatesAvg / s.IntervalCandidate.Hours()
-		l.CandidateProbesPerHour.Max = float64(row.CandidatesMax) / s.IntervalCandidate.Hours()
+		l.CandidateProbesPerHour.Avg = row.CandidateProbesAvg
+		l.CandidateProbesPerHour.Max = row.CandidateProbesMax
 	}
 
 	trialRows, err := q.GetSettingsTrialStarts(ctx, trialLoadWindow.Seconds())
 	if err != nil {
-		return nil, fmt.Errorf("counting trial starts: %w", err)
+		return nil, nil, fmt.Errorf("counting trial starts: %w", err)
 	}
 	for _, row := range trialRows {
 		get(row.IpVersion).Trials.Started = row.Trials
@@ -223,7 +228,7 @@ func collectLoad(ctx context.Context, q ntpdb.Querier, s monitorsettings.Monitor
 		Budget:        int64(s.HealthPromotions),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("counting promotions: %w", err)
+		return nil, nil, fmt.Errorf("counting promotions: %w", err)
 	}
 	for _, row := range promotionRows {
 		p := &get(row.IpVersion).Promotions
@@ -239,7 +244,7 @@ func collectLoad(ctx context.Context, q ntpdb.Querier, s monitorsettings.Monitor
 	for _, v := range slices.Sorted(maps.Keys(byVersion)) {
 		load = append(load, *byVersion[v])
 	}
-	return load, nil
+	return load, servers, nil
 }
 
 func printSettingsReport(out io.Writer, r settingsReport) error {

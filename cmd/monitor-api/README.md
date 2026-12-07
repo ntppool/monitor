@@ -20,8 +20,9 @@ tracks agent status over MQTT.
   candidates per server, trials started in the last 24h against the
   number one trial per `trial_every` gives (backfill batches and new
   servers add to it), promotions in `promotion_window` against
-  `health_promotions`, candidate probes per monitor and hour, and the
-  servers in bootstrap mode
+  `health_promotions`, candidate probes per monitor and hour (a candidate
+  created within `new_candidate_window` at `interval_testing`, others at
+  `interval_candidate`), and the servers in bootstrap mode
 
 It exits non-zero when a check is an error: a key the api requires is
 missing or under its minimum, or a promotion needs more samples than a

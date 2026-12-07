@@ -24,9 +24,12 @@ type settingsLoad struct {
 }
 
 const (
-	loadBootstrapLimit = 4
-	loadWindow         = 24 * time.Hour
-	loadBudget         = 2
+	loadBootstrapLimit    = 4
+	loadWindow            = 24 * time.Hour
+	loadBudget            = 2
+	loadNewCandidate      = 24 * time.Hour
+	loadIntervalTesting   = 30 * time.Minute
+	loadIntervalCandidate = 4 * time.Hour
 )
 
 func readSettingsLoad(t *testing.T, tdb *testutil.TestDB, q *ntpdb.Queries) settingsLoad {
@@ -50,7 +53,11 @@ func readSettingsLoad(t *testing.T, tdb *testutil.TestDB, q *ntpdb.Queries) sett
 	for _, r := range statuses {
 		l.statuses[r.IpVersion+"/"+string(r.Status)] = r.Rows
 	}
-	monitors, err := q.GetSettingsMonitorLoad(ctx)
+	monitors, err := q.GetSettingsMonitorLoad(ctx, ntpdb.GetSettingsMonitorLoadParams{
+		NewCandidateSeconds:      loadNewCandidate.Seconds(),
+		IntervalSecondsTesting:   loadIntervalTesting.Seconds(),
+		IntervalSecondsCandidate: loadIntervalCandidate.Seconds(),
+	})
 	testutil.AssertNoError(t, err, "GetSettingsMonitorLoad")
 	for _, r := range monitors {
 		l.monitors[r.IpVersion] = r
@@ -109,6 +116,8 @@ func TestSettingsLoadQueries(t *testing.T) {
 		m5
 		mPaused
 		mScorer
+		mOldAddress
+		mDeleted
 	)
 	monitor := func(id int64, status, typ string) {
 		t.Helper()
@@ -123,6 +132,12 @@ func TestSettingsLoadQueries(t *testing.T) {
 	monitor(m5, "active", "monitor")
 	monitor(mPaused, "paused", "monitor")
 	monitor(mScorer, "active", "score")
+	// a monitor's row for an address it no longer has, and a deleted
+	// monitor, keep their status and count nowhere
+	monitor(mOldAddress, "active", "monitor")
+	exec(`UPDATE monitors SET is_current = false WHERE id = $1`, mOldAddress)
+	monitor(mDeleted, "testing", "monitor")
+	exec(`UPDATE monitors SET deleted_on = NOW() WHERE id = $1`, mDeleted)
 
 	const (
 		s1 = 96001 + iota
@@ -166,8 +181,10 @@ func TestSettingsLoadQueries(t *testing.T) {
 		toTesting   = ntpdb.ServerScoresStatusTesting
 		toActive    = ntpdb.ServerScoresStatusActive
 	)
-	// s1: three candidates (three trial starts), plus the scorer's own row
+	// s1: three candidates (three trial starts), plus the scorer's own row;
+	// m1's was created before new_candidate_window
 	row(s1, m1, "candidate")
+	exec(`UPDATE server_scores SET created_on = NOW() - INTERVAL '2 days' WHERE server_id = $1 AND monitor_id = $2`, s1, m1)
 	row(s1, m2, "candidate")
 	row(s1, m3, "candidate")
 	row(s1, mScorer, "candidate")
@@ -232,10 +249,11 @@ func TestSettingsLoadQueries(t *testing.T) {
 	}
 	testutil.AssertEqual(t, wantServers, after.servers["v6"], "v6 server load")
 
-	// candidates per active or testing monitor: m1 2, m2 1, m3 1, m4 0,
-	// m5 0; the paused monitor isn't counted
+	// candidate probes per hour and active or testing monitor: m1 2.25
+	// (one row at 4h, one new row at 30m), m2 2, m3 2, m4 0, m5 0; the
+	// paused monitor isn't counted
 	wantMonitors := ntpdb.GetSettingsMonitorLoadRow{
-		IpVersion: "v6", ActiveMonitors: 4, TestingMonitors: 1, CandidatesAvg: 0.8, CandidatesMax: 2,
+		IpVersion: "v6", ActiveMonitors: 4, TestingMonitors: 1, CandidateProbesAvg: 1.25, CandidateProbesMax: 2.25,
 	}
 	testutil.AssertEqual(t, wantMonitors, after.monitors["v6"], "v6 monitor load")
 
