@@ -307,6 +307,9 @@ func TestWaitFor(t *testing.T) {
 	}
 }
 
+// TestWaitUntilLiveMonitorDeleted: WaitUntilLive sends nothing for a
+// deleted monitor and waits until ctx ends; the agent's session cancels
+// it when the monitor is deleted.
 func TestWaitUntilLiveMonitorDeleted(t *testing.T) {
 	env, cleanup := setupTestConfig(t)
 	defer cleanup()
@@ -320,12 +323,12 @@ func TestWaitUntilLiveMonitorDeleted(t *testing.T) {
 
 	calls := env.api.configCalls.Load()
 	tokens := env.api.tokenCalls.Load()
-	ctx, cancel := context.WithTimeout(env.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(env.ctx, 200*time.Millisecond)
 	defer cancel()
 
 	err := env.cfg.WaitUntilLive(ctx)
-	if !errors.Is(err, ErrMonitorDeleted) {
-		t.Fatalf("WaitUntilLive err = %v, want ErrMonitorDeleted", err)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitUntilLive err = %v, want %v", err, context.DeadlineExceeded)
 	}
 	if got := env.api.configCalls.Load(); got != calls {
 		t.Errorf("config calls grew from %d to %d", calls, got)
@@ -431,5 +434,50 @@ func TestHTTPConfigBothDeletedSaveError(t *testing.T) {
 	}
 	if !env.cfg.MonitorDeleted() {
 		t.Errorf("MonitorDeleted() = false, want the in-memory marker")
+	}
+}
+
+// The two calls that send the API key refuse a deleted monitor.
+func TestDeletedMonitorSendsNoKey(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(ctx context.Context, cfg AppConfig) error
+	}{
+		{"LoadAPIAppConfig", func(ctx context.Context, cfg AppConfig) error {
+			_, err := cfg.LoadAPIAppConfig(ctx)
+			return err
+		}},
+		{"LoadAPIAppConfigWithCertificateRequest", func(ctx context.Context, cfg AppConfig) error {
+			_, err := cfg.LoadAPIAppConfigWithCertificateRequest(ctx)
+			return err
+		}},
+		{"GetJWTToken", func(ctx context.Context, cfg AppConfig) error {
+			_, err := cfg.GetJWTToken(ctx)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, cleanup := setupTestConfig(t)
+			defer cleanup()
+			if err := env.cfg.SetAPIKey("key-a"); err != nil {
+				t.Fatalf("SetAPIKey: %v", err)
+			}
+			if err := env.cfg.MarkMonitorDeleted(env.ctx, deletedTestTLSName); err != nil {
+				t.Fatalf("MarkMonitorDeleted: %v", err)
+			}
+			calls := env.api.configCalls.Load()
+			tokens := env.api.tokenCalls.Load()
+
+			if err := tt.call(env.ctx, env.cfg); !errors.Is(err, ErrMonitorDeleted) {
+				t.Errorf("err = %v, want %v", err, ErrMonitorDeleted)
+			}
+			if got := env.api.configCalls.Load(); got != calls {
+				t.Errorf("config calls grew from %d to %d", calls, got)
+			}
+			if got := env.api.tokenCalls.Load(); got != tokens {
+				t.Errorf("token calls grew from %d to %d", tokens, got)
+			}
+		})
 	}
 }

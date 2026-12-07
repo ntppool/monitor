@@ -198,7 +198,6 @@ func (ac *appConfig) WaitUntilLive(ctx context.Context) error {
 	ctx, span := tracing.Start(ctx, "monitor.WaitUntilLive")
 	defer span.End()
 
-	// WaitUntilConfigured returns ErrMonitorDeleted before any api call
 	err := ac.WaitUntilConfigured(ctx)
 	if err != nil {
 		return err
@@ -258,10 +257,6 @@ func (ac *appConfig) WaitUntilLive(ctx context.Context) error {
 				log.InfoContext(ctx, "load failed", "err", err)
 				return err
 			}
-		}
-
-		if ac.MonitorDeleted() {
-			return ErrMonitorDeleted
 		}
 
 		// Check if any IP is live now
@@ -407,11 +402,6 @@ func (ac *appConfig) WaitUntilConfigured(ctx context.Context) error {
 		return err
 	}
 
-	// A deleted monitor gets no JWT token
-	if ac.MonitorDeleted() {
-		return ErrMonitorDeleted
-	}
-
 	// Finally wait for JWT token
 	return ac.waitForJWTToken(ctx)
 }
@@ -420,10 +410,6 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 	ctx, span := tracing.Start(ctx, "monitor.WaitUntilCertificatesLoaded")
 	defer span.End()
 	log := logger.FromContext(ctx)
-
-	if ac.MonitorDeleted() {
-		return ErrMonitorDeleted
-	}
 
 	// Check if we already have valid certificates
 	if ac.HaveCertificate() {
@@ -440,10 +426,6 @@ func (ac *appConfig) WaitUntilCertificatesLoaded(ctx context.Context) error {
 	log.InfoContext(ctx, "waiting for certificates to be loaded")
 
 	for {
-		if ac.MonitorDeleted() {
-			return ErrMonitorDeleted
-		}
-
 		// Try to load certificates from API if we don't have them
 		err := ac.load(ctx)
 		if err != nil {
@@ -505,7 +487,14 @@ func (ac *appConfig) LoadAPIAppConfigWithCertificateRequest(ctx context.Context)
 	return ac.loadAPIAppConfig(ctx, true)
 }
 
+// loadAPIAppConfig loads the HTTP config and, when needed, a new
+// certificate. It returns ErrMonitorDeleted without a request while the
+// monitor is deleted: the key of a deleted monitor isn't sent.
 func (ac *appConfig) loadAPIAppConfig(ctx context.Context, renewCert bool) (bool, error) {
+	if ac.MonitorDeleted() {
+		return false, ErrMonitorDeleted
+	}
+
 	ctx, span := tracing.Start(ctx, "LoadAPIAppConfig")
 	defer span.End()
 	log := logger.FromContext(ctx)

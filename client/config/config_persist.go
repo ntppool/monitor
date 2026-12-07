@@ -138,7 +138,6 @@ func (ac *appConfig) load(ctx context.Context) error {
 	haveAPIKey := ac.API.APIKey != ""
 	currentAPIKey := ac.API.APIKey
 	currentHaveCert := ac.tlsCert != nil
-	_, monitorDeleted := ac.monitorDeletedLocked()
 	ac.lock.RUnlock()
 
 	// Check if API key or certificate status changed
@@ -155,10 +154,11 @@ func (ac *appConfig) load(ctx context.Context) error {
 	}
 
 	var apiDataChanged bool
-	// No calls with the key of a deleted monitor
-	if haveAPIKey && !monitorDeleted {
+	if haveAPIKey {
 		apiDataChanged, err = ac.loadAPIAppConfig(ctx, false)
-		if err != nil {
+		// a deleted monitor has no HTTP config to load; state.json is
+		// all there is
+		if err != nil && !errors.Is(err, ErrMonitorDeleted) {
 			return err
 		}
 	}

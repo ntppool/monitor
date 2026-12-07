@@ -142,20 +142,26 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 	// tracing is set up on the outer ctx, so it outlives this session
 	outerCtx := ctx
 
-	ctx, cancelSession := context.WithCancel(ctx)
-	defer cancelSession()
+	// A deletion ends the session: it wakes the waits for activation and
+	// certificates, and stops MQTT and both families.
+	return runUntil(ctx, cli.Config, cli.Config.MonitorDeleted, config.ErrMonitorDeleted, func(ctx context.Context) error {
+		return cmd.session(ctx, outerCtx, log, cli, tr)
+	})
+}
 
+// session is runSession's work. Tracing starts on outerCtx.
+func (cmd *monitorCmd) session(ctx, outerCtx context.Context, log *slog.Logger, cli *ClientCmd, tr *sessionTracing) error {
 	err := cli.Config.WaitUntilLive(ctx)
 	if err != nil {
 		return fmt.Errorf("waiting for config: %w", err)
 	}
 
-	log.DebugContext(ctx, "WaitUntilLive done. continuing work", "haveCertificate", cli.Config.HaveCertificate())
-
 	if checkDone(ctx) {
 		log.DebugContext(ctx, "skipping monitor, context done")
 		return nil
 	}
+
+	log.DebugContext(ctx, "WaitUntilLive done. continuing work", "haveCertificate", cli.Config.HaveCertificate())
 
 	// Metrics are now handled via OpenTelemetry OTLP export
 
@@ -163,8 +169,8 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 	// This ensures we don't try to use the API without proper TLS authentication
 	log.DebugContext(ctx, "waiting for certificates to be loaded before API setup")
 	err = cli.Config.WaitUntilCertificatesLoaded(ctx)
-	if errors.Is(err, config.ErrMonitorDeleted) {
-		return fmt.Errorf("waiting for certificates: %w", err)
+	if checkDone(ctx) {
+		return nil
 	}
 	if err != nil {
 		log.WarnContext(ctx, "error waiting for certificates", "err", err)
@@ -186,54 +192,50 @@ func (cmd *monitorCmd) runSession(ctx context.Context, log *slog.Logger, cli *Cl
 		log.Info("shutting down monitor", "name", cli.Config.TLSName())
 	}()
 
-	// The monitor was deleted: end the session, which stops MQTT and both
-	// families. Otherwise the session ends when they do.
-	err = runUntil(ctx, cli.Config, cli.Config.MonitorDeleted, config.ErrMonitorDeleted, func(ctx context.Context) error {
-		var works []func(ctx context.Context) error
+	var works []func(ctx context.Context) error
 
-		mqconfigger := checkconfig.NewConfigger(nil)
+	mqconfigger := checkconfig.NewConfigger(nil)
 
-		// Shared across v4/v6 monitor goroutines and the MQTT client: when MQTT
-		// reports session takeover, monitor loops pause so we don't submit
-		// results while another client holds our session.
-		takeoverState := mqttcm.NewTakeoverState()
+	// Shared across v4/v6 monitor goroutines and the MQTT client: when MQTT
+	// reports session takeover, monitor loops pause so we don't submit
+	// results while another client holds our session.
+	takeoverState := mqttcm.NewTakeoverState()
 
-		for _, is4 := range []bool{true, false} {
-			if is4 && !cli.IPv4 {
-				log.DebugContext(ctx, "skipping IPv4 monitor")
-				continue
-			}
-			if !is4 && !cli.IPv6 {
-				log.DebugContext(ctx, "skipping IPv6 monitor")
-				continue
-			}
-
-			works = append(works, cmd.familyWork(log, is4, cli.Config, func(ctx context.Context, ipc config.IPConfig) error {
-				err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState, cli.Debug)
-				logger.FromContext(ctx).DebugContext(ctx, "monitor done", "err", err)
-				return err
-			}))
+	for _, is4 := range []bool{true, false} {
+		if is4 && !cli.IPv4 {
+			log.DebugContext(ctx, "skipping IPv4 monitor")
+			continue
+		}
+		if !is4 && !cli.IPv6 {
+			log.DebugContext(ctx, "skipping IPv6 monitor")
+			continue
 		}
 
-		works = append(works, func(ctx context.Context) error {
-			if cmd.SanityOnly || cmd.Once {
-				log.DebugContext(ctx, "skipping mqtt client for once/sanity-only")
-				return nil
-			}
-			// wait for the config to be loaded
-			for mqconfigger.GetMQTTConfig() == nil {
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-time.After(DefaultConfigWait):
-				}
-			}
-			log.InfoContext(ctx, "starting mqtt client", "name", cli.Config.TLSName())
-			return runMQTTClient(ctx, cli, mqconfigger, takeoverState)
-		})
+		works = append(works, cmd.familyWork(log, is4, cli.Config, func(ctx context.Context, ipc config.IPConfig) error {
+			err := cmd.runMonitor(ctx, ipc, is4, api, mqconfigger, cli.Config, takeoverState, cli.Debug)
+			logger.FromContext(ctx).DebugContext(ctx, "monitor done", "err", err)
+			return err
+		}))
+	}
 
-		return runFamilies(ctx, works...)
+	works = append(works, func(ctx context.Context) error {
+		if cmd.SanityOnly || cmd.Once {
+			log.DebugContext(ctx, "skipping mqtt client for once/sanity-only")
+			return nil
+		}
+		// wait for the config to be loaded
+		for mqconfigger.GetMQTTConfig() == nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(DefaultConfigWait):
+			}
+		}
+		log.InfoContext(ctx, "starting mqtt client", "name", cli.Config.TLSName())
+		return runMQTTClient(ctx, cli, mqconfigger, takeoverState)
 	})
+
+	err = runFamilies(ctx, works...)
 	// runFamily logged the advice for a deleted address
 	if err != nil && !errors.Is(err, config.ErrMonitorDeleted) && !errors.Is(err, config.ErrAddressDeleted) {
 		log.ErrorContext(ctx, "monitor error", "err", err)

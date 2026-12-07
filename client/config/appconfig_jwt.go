@@ -66,6 +66,11 @@ func (ac *appConfig) refreshJWTToken(ctx context.Context) (string, error) {
 		return ac.jwtToken, nil
 	}
 
+	// the key of a deleted monitor isn't sent
+	if ac.MonitorDeleted() {
+		return "", ErrMonitorDeleted
+	}
+
 	// Get API key for authentication
 	apiKey := ac.APIKey()
 	if apiKey == "" {
@@ -200,6 +205,9 @@ func (ac *appConfig) waitForJWTToken(ctx context.Context) error {
 			if errors.Is(err, ErrAuthorization) {
 				// Authorization error - API key might be invalid
 				log.WarnContext(ctx, "JWT token request authorization failed", "err", err)
+				return err
+			}
+			if errors.Is(err, ErrMonitorDeleted) {
 				return err
 			}
 			// Other errors - continue waiting with backoff

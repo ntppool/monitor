@@ -749,3 +749,66 @@ func TestRunFamilies(t *testing.T) {
 		})
 	}
 }
+
+// sessionConfig is a config.AppConfig for runSession tests. Methods it
+// doesn't define panic through the nil embedded interface.
+type sessionConfig struct {
+	config.AppConfig
+	*fakeState
+	waiting chan struct{} // closed when WaitUntilLive waits
+}
+
+func (c *sessionConfig) TLSName() string { return c.fakeState.TLSName() }
+
+func (c *sessionConfig) IPv4() config.IPConfig { return c.fakeState.IPv4() }
+
+func (c *sessionConfig) IPv6() config.IPConfig { return c.fakeState.IPv6() }
+
+func (c *sessionConfig) MonitorDeleted() bool { return c.fakeState.MonitorDeleted() }
+
+func (c *sessionConfig) Reload(ctx context.Context) error { return c.fakeState.Reload(ctx) }
+
+func (c *sessionConfig) WaitFor(ctx context.Context, cond func() bool) bool {
+	return c.fakeState.WaitFor(ctx, cond)
+}
+
+func (c *sessionConfig) MarkMonitorDeleted(ctx context.Context, tlsName string) error {
+	return c.fakeState.MarkMonitorDeleted(ctx, tlsName)
+}
+
+// WaitUntilLive waits for an activation that doesn't come, as the real
+// one does for a deleted monitor: only ctx ends it.
+func (c *sessionConfig) WaitUntilLive(ctx context.Context) error {
+	close(c.waiting)
+	<-ctx.Done()
+	return nil
+}
+
+// A deletion while the session waits in WaitUntilLive ends the session.
+func TestRunSessionDeletedWhileWaiting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	cfg := &sessionConfig{fakeState: newFakeState(), waiting: make(chan struct{})}
+	cfg.onWait = func(f *fakeState, n int) {
+		<-cfg.waiting
+		_ = f.MarkMonitorDeleted(ctx, testTLSName)
+	}
+	log, buf := testLogger()
+
+	cmd := &monitorCmd{}
+	cli := &ClientCmd{Config: cfg}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.runSession(ctx, log, cli, &sessionTracing{cli: cli, log: log})
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, config.ErrMonitorDeleted) {
+			t.Errorf("err = %v, want %v\n%s", err, config.ErrMonitorDeleted, buf)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("session still waiting after the monitor was deleted\n%s", buf)
+	}
+}

@@ -192,12 +192,12 @@ func (ac *appConfig) Manager(ctx context.Context) error {
 					nextCheck = defaultReloadInterval
 
 					// Refresh JWT token if needed
-					if ac.MonitorDeleted() {
-						log.DebugContext(ctx, "monitor deleted, not refreshing JWT token")
-					} else if ac.jwtTokenNeedsRefresh() {
+					if ac.jwtTokenNeedsRefresh() {
 						log.DebugContext(ctx, "JWT token needs refresh, refreshing")
 						_, jwtErr := ac.refreshJWTToken(ctx)
-						if jwtErr != nil {
+						if errors.Is(jwtErr, ErrMonitorDeleted) {
+							log.DebugContext(ctx, "monitor deleted, not refreshing JWT token")
+						} else if jwtErr != nil {
 							log.WarnContext(ctx, "failed to refresh JWT token", "err", jwtErr)
 						} else {
 							log.DebugContext(ctx, "JWT token refreshed successfully")
