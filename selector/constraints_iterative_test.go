@@ -53,6 +53,7 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 	tests := []struct {
 		name                string
 		monitors            []ntpdb.GetMonitorPriorityRow
+		hard                map[int64]bool // rows with a hard violation
 		expectedViolations  map[int64]bool // monitor ID -> should have violation
 		expectedViolationID []int64        // monitors that should have violations
 	}{
@@ -183,6 +184,20 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 			},
 		},
 		{
+			// a row with a hard violation is paused in the review and
+			// takes no slot: the two other rows are within the limit
+			name: "hard_row_takes_no_slot",
+			monitors: []ntpdb.GetMonitorPriorityRow{
+				sampled(createMonitor(1, 100, ntpdb.ServerScoresStatusActive, 10, 2)),
+				sampled(createMonitor(2, 100, ntpdb.ServerScoresStatusActive, 20, 2)),
+				sampled(createMonitor(3, 100, ntpdb.ServerScoresStatusActive, 30, 2)),
+			},
+			hard: map[int64]bool{1: true},
+			expectedViolations: map[int64]bool{
+				1: false, 2: false, 3: false,
+			},
+		},
+		{
 			name: "multiple_accounts_separate_limits",
 			monitors: []ntpdb.GetMonitorPriorityRow{
 				// Account 100 - 3 active (limit 2)
@@ -202,7 +217,7 @@ func TestCheckAccountConstraintsIterative(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := sl.checkAccountConstraintsIterative(tt.monitors)
+			violations := sl.checkAccountConstraintsIterative(tt.monitors, tt.hard)
 
 			// Check that expected violations match
 			for monitorID, shouldHaveViolation := range tt.expectedViolations {
@@ -240,7 +255,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 	}
 
 	t.Run("empty_monitors_list", func(t *testing.T) {
-		violations := sl.checkAccountConstraintsIterative([]ntpdb.GetMonitorPriorityRow{})
+		violations := sl.checkAccountConstraintsIterative([]ntpdb.GetMonitorPriorityRow{}, nil)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for empty list, got %d", len(violations))
 		}
@@ -256,7 +271,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    createAccountFlags(2),
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors)
+		violations := sl.checkAccountConstraintsIterative(monitors, nil)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for monitors without accounts, got %d", len(violations))
 		}
@@ -272,7 +287,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    createAccountFlags(2),
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors)
+		violations := sl.checkAccountConstraintsIterative(monitors, nil)
 		if len(violations) != 0 {
 			t.Errorf("expected no violations for candidate monitors, got %d", len(violations))
 		}
@@ -302,7 +317,7 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 				AccountFlags:    nil, // no flags
 			},
 		}
-		violations := sl.checkAccountConstraintsIterative(monitors)
+		violations := sl.checkAccountConstraintsIterative(monitors, nil)
 
 		// Should use default limit of 2, so monitor 3 (worst) should be flagged
 		if len(violations) != 1 {
@@ -312,4 +327,59 @@ func TestCheckAccountConstraintsIterative_EdgeCases(t *testing.T) {
 			t.Errorf("monitor 3 should be flagged when using default limit")
 		}
 	})
+}
+
+// The promotion counts leave out the rows with a hard violation, as
+// checkAccountConstraintsIterative does; an account with only such rows still
+// has a limit.
+func TestBuildAccountLimitsFromMonitorsSkipsHardRows(t *testing.T) {
+	sl := &Selector{}
+	row := func(id, accountID int64, status ntpdb.ServerScoresStatus) ntpdb.GetMonitorPriorityRow {
+		return ntpdb.GetMonitorPriorityRow{
+			ID:        id,
+			AccountID: pgtype.Int8{Int64: accountID, Valid: true},
+			Status:    status,
+		}
+	}
+	rows := []ntpdb.GetMonitorPriorityRow{
+		row(1, 100, ntpdb.ServerScoresStatusActive),
+		row(2, 100, ntpdb.ServerScoresStatusActive),
+		row(3, 100, ntpdb.ServerScoresStatusTesting),
+		row(4, 100, ntpdb.ServerScoresStatusTesting),
+		row(5, 100, ntpdb.ServerScoresStatusCandidate),
+		row(6, 200, ntpdb.ServerScoresStatusActive),
+	}
+
+	tests := []struct {
+		name    string
+		hard    map[int64]bool
+		want100 accountLimit
+		want200 accountLimit
+	}{
+		{
+			name:    "no hard rows",
+			want100: accountLimit{AccountID: 100, MaxPerServer: defaultAccountLimitPerServer, ActiveCount: 2, TestingCount: 2},
+			want200: accountLimit{AccountID: 200, MaxPerServer: defaultAccountLimitPerServer, ActiveCount: 1},
+		},
+		{
+			name:    "hard rows left out",
+			hard:    map[int64]bool{1: true, 3: true, 6: true},
+			want100: accountLimit{AccountID: 100, MaxPerServer: defaultAccountLimitPerServer, ActiveCount: 1, TestingCount: 1},
+			want200: accountLimit{AccountID: 200, MaxPerServer: defaultAccountLimitPerServer},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			limits := sl.buildAccountLimitsFromMonitors(rows, tt.hard)
+			for id, want := range map[int64]accountLimit{100: tt.want100, 200: tt.want200} {
+				got, ok := limits[id]
+				if !ok {
+					t.Fatalf("no limit for account %d", id)
+				}
+				if *got != want {
+					t.Errorf("account %d: got %+v, want %+v", id, *got, want)
+				}
+			}
+		})
+	}
 }

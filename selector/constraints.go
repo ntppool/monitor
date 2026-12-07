@@ -315,8 +315,24 @@ func (sl *Selector) checkConstraints(
 	}
 }
 
-// buildAccountLimitsFromMonitors builds account limits from the monitor priority results
-func (sl *Selector) buildAccountLimitsFromMonitors(monitors []ntpdb.GetMonitorPriorityRow) map[int64]*accountLimit {
+// hardViolationRows returns the ids of the rows with a hard violation, the
+// same subnet or account as the server (checkNonAccountConstraints). Such a
+// row is paused in the review (trackConstraintViolations), so it takes no
+// slot of its account's limit.
+func (sl *Selector) hardViolationRows(monitors []monitorCandidate, server *serverInfo) map[int64]bool {
+	hard := make(map[int64]bool)
+	for i := range monitors {
+		if sl.checkNonAccountConstraints(&monitors[i], server).Type != violationNone {
+			hard[monitors[i].ID] = true
+		}
+	}
+	return hard
+}
+
+// buildAccountLimitsFromMonitors builds account limits from the monitor
+// priority results. The active and testing rows count against their
+// account's limit, except those in hard (see hardViolationRows).
+func (sl *Selector) buildAccountLimitsFromMonitors(monitors []ntpdb.GetMonitorPriorityRow, hard map[int64]bool) map[int64]*accountLimit {
 	limits := make(map[int64]*accountLimit)
 
 	for _, monitor := range monitors {
@@ -351,6 +367,10 @@ func (sl *Selector) buildAccountLimitsFromMonitors(monitors []ntpdb.GetMonitorPr
 			}
 		}
 
+		if hard[monitor.ID] {
+			continue
+		}
+
 		// Count active/testing monitors
 		switch monitor.Status {
 		case ntpdb.ServerScoresStatusActive:
@@ -368,10 +388,12 @@ func (sl *Selector) buildAccountLimitsFromMonitors(monitors []ntpdb.GetMonitorPr
 // account. The rows are ranked as GetMonitorPriority ranks them
 // (comparePriorityRows), so a row without samples or an unhealthy row is
 // flagged before a healthy one, and the worst rows over the limit get
-// violationLimit. Every active and testing row counts, as in the counts
-// promotions check (buildAccountLimitsFromMonitors).
+// violationLimit. Every active and testing row counts but those in hard
+// (see hardViolationRows), as in the counts promotions check
+// (buildAccountLimitsFromMonitors).
 func (sl *Selector) checkAccountConstraintsIterative(
 	monitors []ntpdb.GetMonitorPriorityRow,
+	hard map[int64]bool,
 ) map[int64]*constraintViolation {
 	violations := make(map[int64]*constraintViolation)
 
@@ -388,6 +410,9 @@ func (sl *Selector) checkAccountConstraintsIterative(
 
 		// Only check active and testing monitors (candidates are exempt)
 		if status != ntpdb.ServerScoresStatusActive && status != ntpdb.ServerScoresStatusTesting {
+			continue
+		}
+		if hard[monitor.ID] {
 			continue
 		}
 

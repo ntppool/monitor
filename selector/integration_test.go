@@ -1555,3 +1555,63 @@ func TestReviewAccountLimitFlagsWorstRow(t *testing.T) {
 		})
 	}
 }
+
+// A row with a hard violation (here the server's subnet) is paused in the
+// review, so it takes none of its account's slots: with limit 2 and rows A
+// (same subnet, best), B and C, A is paused and B and C stay without a
+// violation. Before, A counted as the account's best row and C got a limit
+// violation, which left the account one row below its limit.
+func TestReviewHardRowTakesNoAccountSlot(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	defer tdb.Close()
+
+	s := newReviewScenario(t, tdb, 94600)
+	defer s.cleanup()
+
+	var (
+		accountID = s.serverID + 50
+		hardID    = s.serverID + 51
+		betterID  = s.serverID + 52
+		worseID   = s.serverID + 53
+	)
+	// 4 of the scenario's active rows and the account's 3: 7, the target
+	if _, err := tdb.Exec(tdb.Context(), `DELETE FROM server_scores WHERE server_id = $1 AND monitor_id IN ($2, $3)`,
+		s.serverID, s.serverID+5, s.serverID+6); err != nil {
+		t.Fatalf("delete rows: %v", err)
+	}
+	s.factory.CreateTestAccount(t, accountID, "limit-account")
+	for _, m := range []struct {
+		id  int64
+		ip  string
+		rtt int32
+	}{{hardID, "198.51.100.10", 10000}, {betterID, "192.0.2.10", 16000}, {worseID, "203.0.113.10", 20000}} {
+		s.factory.CreateTestMonitor(t, m.id, fmt.Sprintf("monitor-%d.test", m.id), accountID, m.ip, "active")
+		s.factory.CreateTestServerScore(t, s.serverID, m.id, "active", 20)
+		for i := range 12 {
+			s.factory.CreateTestLogScore(t, s.serverID, m.id, 20, 1, &m.rtt, s.now.Add(-time.Duration(i)*time.Hour))
+		}
+	}
+	s.clearStatusLog()
+
+	reviewServer(t, tdb, s.serverID)
+
+	assertServerStatuses(t, tdb, s.serverID, map[int64]ntpdb.ServerScoresStatus{
+		hardID:   ntpdb.ServerScoresStatusPaused,
+		betterID: ntpdb.ServerScoresStatusActive,
+		worseID:  ntpdb.ServerScoresStatusActive,
+	})
+	for id, want := range map[int64]string{hardID: string(violationNetworkSameSubnet), betterID: "", worseID: ""} {
+		var got *string
+		if err := tdb.QueryRow(tdb.Context(), `
+			SELECT constraint_violation_type FROM server_scores
+			 WHERE server_id = $1 AND monitor_id = $2`, s.serverID, id).Scan(&got); err != nil {
+			t.Fatalf("read violation of monitor %d: %v", id, err)
+		}
+		if got == nil {
+			got = new(string)
+		}
+		if *got != want {
+			t.Errorf("monitor %d violation = %q, want %q", id, *got, want)
+		}
+	}
+}

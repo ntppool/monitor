@@ -78,7 +78,8 @@ added.
 - **Hard**: same subnet as the server (`network_same_subnet`), same account
   as the server (`account`). Rule 2 removes the row gradually and ignores
   the safe threshold; the review also pauses it. A row with a hard
-  violation gets it also when it is over its account limit.
+  violation takes no slot of its account's limit, in the account check
+  and in the counts promotions check against.
 - **Soft**: account limit (`limit`), network diversity
   (`network_diversity`, one active or testing row per /20 or /44, active
   rows first, then best ranked). A healthy active or testing row with
