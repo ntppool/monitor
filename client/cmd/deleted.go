@@ -204,6 +204,11 @@ func (cmd *monitorCmd) runFamily(ctx context.Context, log *slog.Logger, is4 bool
 	// activation would never end
 	once := cmd.Once || cmd.SanityOnly
 	for {
+		if st.MonitorDeleted() {
+			// the deletion ends the session, and runSessions reports
+			// the monitor once instead of each address
+			return nil
+		}
 		cur := familyConfig(st, is4)
 		switch {
 		case cur.IsDeleted():

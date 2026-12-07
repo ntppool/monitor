@@ -449,6 +449,7 @@ func TestRunFamily(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     ntpdb.MonitorsStatus
+		marker     bool
 		once       bool
 		sanityOnly bool
 		run        func(ctx context.Context, cancel context.CancelFunc, f *fakeState, call int) error
@@ -508,6 +509,14 @@ func TestRunFamily(t *testing.T) {
 			wantErr: config.ErrAddressDeleted, wantCopies: 1,
 		},
 		{
+			// all addresses deleted: runSessions reports the monitor,
+			// not each address
+			name: "monitor deleted", status: ntpdb.MonitorsStatusDeleted, marker: true,
+		},
+		{
+			name: "monitor deleted, once", status: ntpdb.MonitorsStatusDeleted, marker: true, once: true,
+		},
+		{
 			name: "paused, once", status: ntpdb.MonitorsStatusPaused, once: true,
 			wantLog: "IPv6 status is paused; not waiting for activation",
 		},
@@ -526,6 +535,7 @@ func TestRunFamily(t *testing.T) {
 
 			st := newFakeState()
 			st.setStatus(false, tt.status)
+			st.setMarker(tt.marker)
 			st.onWait = tt.onWait
 			log, buf := testLogger()
 
