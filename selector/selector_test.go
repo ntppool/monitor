@@ -1,6 +1,7 @@
 package selector
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 	"testing"
@@ -430,7 +431,7 @@ func TestSkipUnknownStatuses(t *testing.T) {
 		{ID: 4, Status: ntpdb.ServerScoresStatus("")},
 	}
 
-	got := sl.skipUnknownStatuses(rows, 1)
+	got := sl.skipUnknownStatuses(context.Background(), rows, 1)
 
 	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 3 {
 		t.Errorf("skipUnknownStatuses kept %+v, want monitors 1 and 3", got)

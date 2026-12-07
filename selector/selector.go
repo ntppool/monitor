@@ -344,11 +344,11 @@ func (sl *Selector) evaluateMonitors(
 
 // skipUnknownStatuses drops rows whose server_scores status isn't known to
 // this version, logging each one.
-func (sl *Selector) skipUnknownStatuses(rows []ntpdb.GetMonitorPriorityRow, serverID int64) []ntpdb.GetMonitorPriorityRow {
+func (sl *Selector) skipUnknownStatuses(ctx context.Context, rows []ntpdb.GetMonitorPriorityRow, serverID int64) []ntpdb.GetMonitorPriorityRow {
 	known := make([]ntpdb.GetMonitorPriorityRow, 0, len(rows))
 	for _, row := range rows {
 		if !knownServerStatus(row.Status) {
-			sl.log.Warn("skipping monitor with unknown server status",
+			sl.log.WarnContext(ctx, "skipping monitor with unknown server status",
 				"serverID", serverID,
 				"monitorID", row.ID,
 				"status", row.Status)
@@ -386,7 +386,7 @@ func (sl *Selector) processServer(ctx context.Context, db ntpdb.QuerierTx, serve
 
 	// Rows with a status this version doesn't know (written by a newer
 	// version) are left alone, before any constraint is checked
-	assignedMonitors = sl.skipUnknownStatuses(assignedMonitors, serverID)
+	assignedMonitors = sl.skipUnknownStatuses(ctx, assignedMonitors, serverID)
 
 	// No longer loading available monitors - only work with assigned monitors
 

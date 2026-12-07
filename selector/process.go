@@ -533,7 +533,7 @@ func (sl *Selector) applyRule6BootstrapPromotion(
 	if eligibleCandidates > 0 && bootstrapPromotions > 0 {
 		promoted := 0
 
-		sl.log.Info("bootstrap: no testing monitors, promoting candidates to start monitoring",
+		sl.log.InfoContext(ctx, "bootstrap: no testing monitors, promoting candidates to start monitoring",
 			"candidatesAvailable", eligibleCandidates,
 			"baseTestingTarget", baseTestingTarget,
 			"bootstrapPromotions", bootstrapPromotions)
@@ -579,7 +579,7 @@ func (sl *Selector) applyRule6BootstrapPromotion(
 		}
 
 		if promoted == 0 {
-			sl.log.Warn("bootstrap: unable to promote any candidates due to constraints or the promotion budget",
+			sl.log.WarnContext(ctx, "bootstrap: unable to promote any candidates due to constraints or the promotion budget",
 				"candidatesAvailable", eligibleCandidates)
 		}
 	}
