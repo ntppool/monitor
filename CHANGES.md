@@ -7,6 +7,7 @@
 
 ### Server
 - When an agent calls `GetConfig`, `GetServers` or `SubmitResults` for an address that was deleted, `monitor-api` returns `not_found` with the message `monitor address deleted` and a `MonitorDeleted` error detail (TLS name, address, deletion time, and whether the monitor has an address left). A request for an address that never existed still gets `no such monitor`. `monitor-api` logs the deleted case at INFO, and no longer logs `not_found` from `SubmitResults` as an error.
+- Fix: when the API server failed to start (a port in use, a Vault error, an invalid poll setting), `monitor-api` kept running without serving the API, so it was never restarted. It now exits with the error.
 
 ### Selector
 - Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.

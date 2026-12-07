@@ -5,11 +5,14 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/abh/certman"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.ntppool.org/common/config/depenv"
 	"go.ntppool.org/common/database/pgdb"
 	"go.ntppool.org/common/health"
@@ -203,27 +206,64 @@ func (cfg *serverCmd) Run(ctx context.Context, root *ApiCmd) error {
 
 	mqs.SetConnectionManager(mq)
 
+	return services{
+		log:        log,
+		mq:         mq,
+		runMQ:      mqs.Run,
+		scfg:       scfg,
+		dbconn:     dbconn,
+		reg:        metricssrv.Registry(),
+		healthPort: 8080,
+	}.run(ctx)
+}
+
+// mqttConn is the part of the MQTT connection manager services uses.
+type mqttConn interface {
+	Done() <-chan struct{}
+	Disconnect(ctx context.Context) error
+}
+
+// services are the long-running parts of monitor-api.
+type services struct {
+	log        *slog.Logger
+	mq         mqttConn
+	runMQ      func(context.Context) error
+	scfg       server.Config
+	dbconn     *pgxpool.Pool
+	reg        prometheus.Registerer
+	healthPort int
+}
+
+// run runs the MQTT handler, the health listener and the API server
+// until one fails or ctx ends, then disconnects MQTT.
+func (s services) run(ctx context.Context) error {
+	log, mq := s.log, s.mq
 	g, ctx := errgroup.WithContext(ctx)
 
+	// Also stop when ctx ends: a NewServer or Run error cancels ctx, but
+	// mq.Done only closes after the Disconnect below, which waits for g.Wait.
 	g.Go(func() error {
-		<-mq.Done()
-		log.Info("mqtt connection done")
+		select {
+		case <-mq.Done():
+			log.Info("mqtt connection done")
+		case <-ctx.Done():
+		}
 		return nil
 	})
 
 	g.Go(func() error {
-		return mqs.Run(ctx)
+		return s.runMQ(ctx)
 	})
 
 	// todo: ctx + errgroup
 	go func() {
-		if err := health.HealthCheckListener(ctx, 8080, log); err != nil {
+		if err := health.HealthCheckListener(ctx, s.healthPort, log); err != nil {
 			log.Error("health check listener error", "err", err)
 		}
 	}()
 
 	g.Go(func() error {
-		srv, err := server.NewServer(ctx, scfg, dbconn, metricssrv.Registry())
+		srv, err := server.NewServer(ctx, s.scfg, s.dbconn, s.reg)
 		if err != nil {
 			log.Error("NewServer() error", "err", err)
 			return fmt.Errorf("srv setup: %s", err)
@@ -231,7 +271,7 @@ func (cfg *serverCmd) Run(ctx context.Context, root *ApiCmd) error {
 		return srv.Run()
 	})
 
-	err = g.Wait()
+	err := g.Wait()
 	if err != nil {
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server error", "err", err)
