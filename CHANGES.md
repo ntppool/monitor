@@ -45,6 +45,7 @@
 - New metric `monitor.status`.
 - Fix: an IP version that had no address when the agent started was never monitored, even after it got one, until the agent restarted. It now waits for an address and starts when it is active.
 - Fix: when the first config from `monitor-api` for an IP version had no base checks, the agent asked again only after an hour and monitored nothing until then. It now asks again after 10 seconds, waiting longer after each try, up to 20 minutes.
+- Fix: `--once` checked 9 servers when `monitor-api` handed out more than 10. It now checks 10.
 
 ## v4.3.2
 

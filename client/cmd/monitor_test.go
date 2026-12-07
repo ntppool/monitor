@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	apiv2 "go.ntppool.org/monitor/gen/monitor/v2"
 )
 
 func TestNextConfigFetch(t *testing.T) {
@@ -39,6 +42,26 @@ func TestNextConfigFetch(t *testing.T) {
 			}
 			if failures != tt.wantFailures {
 				t.Errorf("failures = %d, want %d", failures, tt.wantFailures)
+			}
+		})
+	}
+}
+
+func TestLimitOnceBatch(t *testing.T) {
+	tests := []struct {
+		n, want int
+	}{
+		{0, 0},
+		{5, 5},
+		{10, 10},
+		{11, 10},
+		{15, 10},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.n), func(t *testing.T) {
+			servers := make([]*apiv2.Server, tt.n)
+			if got := len(limitOnceBatch(servers)); got != tt.want {
+				t.Errorf("%d servers limited to %d, want %d", tt.n, got, tt.want)
 			}
 		})
 	}

@@ -593,11 +593,8 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 
 	log.DebugContext(ctx, "processing", "server_count", len(serverlist.Servers))
 
-	// we're testing, so limit how much work ...
 	if cmd.Once {
-		if len(serverlist.Servers) > 10 {
-			serverlist.Servers = serverlist.Servers[0:9]
-		}
+		serverlist.Servers = limitOnceBatch(serverlist.Servers)
 	}
 
 	statuses := []*apiv2.ServerStatus{}
@@ -694,6 +691,18 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 
 	result.Count = len(statuses)
 	return result, nil
+}
+
+// onceBatchSize is the most servers a --once run checks.
+const onceBatchSize = 10
+
+// limitOnceBatch limits a --once run's batch to onceBatchSize servers;
+// it's a test, so it does less work.
+func limitOnceBatch(servers []*apiv2.Server) []*apiv2.Server {
+	if len(servers) > onceBatchSize {
+		return servers[:onceBatchSize]
+	}
+	return servers
 }
 
 // waitForProtocolActivation waits until the IPv4 or IPv6 protocol is
