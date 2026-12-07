@@ -34,6 +34,7 @@
 - After a partial batch the agent starts its next `GetServers` no sooner than the `monitor-api` partial interval after the start of the previous one, also when the batch failed. After a full batch it polls again at once.
 - The `ip_version` attribute on `monitor.servers_checked_total`, `monitor.ntp_queries_sent_total` and the `monitor.CheckHost` span is `v4` or `v6`, like the other agent metrics. Before, it was `ipv4` or `ipv6`. Until every agent is upgraded, queries see both values. A check of an invalid IP address is no longer counted.
 - New metric `monitor.get_servers_poll_interval`: the seconds between `GetServers` starts, by `ip_version` (`v4`, `v6`) and how the earlier call ended (`previous_outcome`: `empty`, `work`, `error`).
+- Fix: an inactive IP version whose address was removed made the agent crash at the next config change.
 - Fix: the agent checks that its IP version is active, that no other client holds its MQTT session, and the local clock before every `GetServers` call. Before, it checked the first two only when it got work or after 15 minutes of empty batches or errors, so it could take and submit a batch while another client held its session.
 
 ### Build

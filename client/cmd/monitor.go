@@ -134,21 +134,16 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 	takeoverState := mqttcm.NewTakeoverState()
 
 	for ix, ipc := range []config.IPConfig{cli.Config.IPv4(), cli.Config.IPv6()} {
-		var ipVersion string
-		switch ix {
-		case 0:
-			ipVersion = "v4"
-			if !cli.IPv4 {
-				log.DebugContext(ctx, "skipping IPv4 monitor")
-				continue
-			}
-		case 1:
-			ipVersion = "v6"
-			if !cli.IPv6 {
-				log.DebugContext(ctx, "skipping IPv6 monitor")
-				continue
-			}
+		is4 := ix == 0
+		if is4 && !cli.IPv4 {
+			log.DebugContext(ctx, "skipping IPv4 monitor")
+			continue
 		}
+		if !is4 && !cli.IPv6 {
+			log.DebugContext(ctx, "skipping IPv6 monitor")
+			continue
+		}
+		ipVersion := metrics.IPVersion(is4)
 
 		g.Go(func() error {
 			// Create a new logger instance for this goroutine to avoid shared state
@@ -160,30 +155,9 @@ func (cmd *monitorCmd) Run(ctx context.Context, cli *ClientCmd) error {
 				return nil
 			}
 
-			// Check if protocol is live according to AppConfig before starting monitor
-			if !ipc.IsLive() {
-				ipLog.InfoContext(ctx, "protocol not active, waiting for activation")
-				// Wait for config change
-			outerLoop:
-				for {
-					configChangeWaiter := cli.Config.WaitForConfigChange(ctx)
-					select {
-					case <-configChangeWaiter.Done():
-						// Get fresh status
-						if ipc.IP.Is4() {
-							ipc = cli.Config.IPv4()
-						} else {
-							ipc = cli.Config.IPv6()
-						}
-						if ipc.IsLive() {
-							ipLog.InfoContext(ctx, "protocol is now active, starting monitor")
-							break outerLoop
-						}
-					case <-ctx.Done():
-						configChangeWaiter.Cancel() // Clean up on exit
-						return nil
-					}
-				}
+			ipc, _, ok := cmd.waitForProtocolActivation(ctx, is4, cli.Config, ipLog, func() {})
+			if !ok {
+				return nil
 			}
 
 			err := cmd.runMonitor(ctx, ipc, api, mqconfigger, cli.Config, takeoverState)
@@ -385,7 +359,8 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		return fmt.Errorf("health check failed")
 	}
 
-	ipVersion := metrics.IPVersion(ipc.IP.Is4())
+	is4 := ipc.IP.Is4()
+	ipVersion := metrics.IPVersion(is4)
 	clearLocalCheckPause := func() {}
 
 	loop := &pollLoop{
@@ -398,7 +373,7 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 		now:        time.Now,
 		sleepUntil: sleepUntil,
 		gates: func(ctx context.Context) (bool, bool) {
-			return cmd.pollGates(ctx, ipc, appConfig, takeoverState, log, clearLocalCheckPause)
+			return cmd.pollGates(ctx, is4, appConfig, takeoverState, log, clearLocalCheckPause)
 		},
 		localOK: localOK,
 		batch: func(ctx context.Context, onPollStart func(time.Time)) (pollResult, error) {
@@ -427,8 +402,8 @@ func (cmd *monitorCmd) runMonitor(ctx context.Context, ipc config.IPConfig, api 
 // pollGates waits while the protocol is inactive or another client holds
 // our MQTT session. It reports whether it waited, and false for ok when
 // ctx ended.
-func (cmd *monitorCmd) pollGates(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, log *slog.Logger, onWait func()) (paused, ok bool) {
-	paused, ok = cmd.waitForProtocolActivation(ctx, ipc, appConfig, log, onWait)
+func (cmd *monitorCmd) pollGates(ctx context.Context, is4 bool, appConfig config.AppConfig, takeoverState *mqttcm.TakeoverState, log *slog.Logger, onWait func()) (paused, ok bool) {
+	_, paused, ok = cmd.waitForProtocolActivation(ctx, is4, appConfig, log, onWait)
 	if !ok {
 		return paused, false
 	}
@@ -661,20 +636,21 @@ func (cmd *monitorCmd) doMonitorBatch(ctx context.Context, ipc config.IPConfig, 
 	return result, nil
 }
 
-// waitForProtocolActivation waits until the protocol is live. It reports
-// whether it had to wait, and false for ok when ctx ended.
-func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config.IPConfig, appConfig config.AppConfig, log *slog.Logger, onWait func()) (waited, ok bool) {
-	// Check current status
-	var currentIpc config.IPConfig
-	if ipc.IP.Is4() {
-		currentIpc = appConfig.IPv4()
-	} else {
-		currentIpc = appConfig.IPv6()
+// waitForProtocolActivation waits until the IPv4 or IPv6 protocol is
+// live and returns its current config. It reports whether it had to
+// wait, and false for ok when ctx ended.
+func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, is4 bool, appConfig config.AppConfig, log *slog.Logger, onWait func()) (ipc config.IPConfig, waited, ok bool) {
+	// Pick the family from is4, not from an IPConfig: a reloaded config
+	// can lack an IP.
+	current := func() config.IPConfig {
+		if is4 {
+			return appConfig.IPv4()
+		}
+		return appConfig.IPv6()
 	}
 
-	// If already live, no need to wait
-	if currentIpc.IsLive() {
-		return false, true
+	if ipc = current(); ipc.IsLive() {
+		return ipc, false, true
 	}
 
 	onWait()
@@ -686,20 +662,15 @@ func (cmd *monitorCmd) waitForProtocolActivation(ctx context.Context, ipc config
 		select {
 		case <-configChangeCtx.Done():
 			log.DebugContext(ctx, "config changed, checking protocol status")
-			// Get fresh status
-			if ipc.IP.Is4() {
-				currentIpc = appConfig.IPv4()
-			} else {
-				currentIpc = appConfig.IPv6()
-			}
-			if currentIpc.IsLive() {
+			if ipc = current(); ipc.IsLive() {
 				log.InfoContext(ctx, "protocol is now active")
-				return true, true
+				return ipc, true, true
 			}
 			log.DebugContext(ctx, "protocol still inactive, continuing to wait")
 		case <-ctx.Done():
+			configChangeCtx.Cancel()
 			log.DebugContext(ctx, "context cancelled while waiting for activation")
-			return true, false
+			return ipc, true, false
 		}
 	}
 }
