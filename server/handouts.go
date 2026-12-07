@@ -68,10 +68,17 @@ func (srv *Server) updateQueueGauges(ctx context.Context, settings monitorsettin
 	if err != nil {
 		return err
 	}
-	// an IP version without live servers has no row
-	srv.m.QueueLiveServers.Reset()
+	live := map[ntpdb.ServersIpVersion]bool{}
 	for _, c := range counts {
 		srv.m.QueueLiveServers.WithLabelValues(string(c.IpVersion)).Set(float64(c.Servers))
+		live[c.IpVersion] = true
+	}
+	// An IP version without live servers has no row. Delete its series
+	// instead of resetting the vec first, so a scrape never sees none.
+	for _, v := range []ntpdb.ServersIpVersion{ntpdb.ServersIpVersionV4, ntpdb.ServersIpVersionV6} {
+		if !live[v] {
+			srv.m.QueueLiveServers.DeleteLabelValues(string(v))
+		}
 	}
 
 	srv.m.QueueInterval.WithLabelValues(string(ntpdb.ServerScoresStatusActive)).Set(settings.IntervalActive.Seconds())
