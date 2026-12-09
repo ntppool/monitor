@@ -1,53 +1,26 @@
 # NTP Pool Monitor Changes
 
-## v4.4.0
-
-### Upgrade notes
-- **Deploy order**: deploy `monitor-api` from this release and the api release that lists deleted addresses in `/monitor/api/config` before agents from this release. Older agents keep working with both: the error code for a deleted address is still `not_found`, and the config JSON has the same shape.
-
-### Server
-- When an agent calls `GetConfig`, `GetServers` or `SubmitResults` for an address that was deleted, `monitor-api` returns `not_found` with the message `monitor address deleted` and a `MonitorDeleted` error detail (TLS name, address, deletion time, and whether the monitor has an address left). A request for an address that never existed still gets `no such monitor`. `monitor-api` logs the deleted case at INFO, and no longer logs `not_found` from `SubmitResults` as an error.
-- Fix: when the API server failed to start (a port in use, a Vault error, an invalid poll setting), `monitor-api` kept running without serving the API, so it was never restarted. It now exits with the error.
-- Fix: `monitor-api db settings` counted a monitor's old address and deleted monitors as active or testing monitors.
-- Fix: `monitor-api db settings` counted every candidate at `interval_candidate` in the candidate probes per monitor and hour. A candidate created within `new_candidate_window` is probed every `interval_testing`, so after new servers or monitors the real rate was much higher.
-- Fix: `monitor-api db settings` warned that `new_monitor_servers` is more than the 0 servers of an IP version that has monitors but no live servers.
-- The "monitor settings loaded" log line of `monitor-api` and the selector lists every setting, durations formatted as in `db settings` (`9m`, not `9m0s`). After a change, "monitor settings changed" lists only the settings that changed, with their old and new values. Before, it listed a fixed set of keys and missed changes to `trial_every`, `candidate_pool`, `promotion_window`, `health_promotions`, the `review_*` keys, `new_candidate_window` and `new_monitor_servers`.
-- Fix: `queue_live_servers` kept its last count for an IP version with no live servers left. Now that IP version has no series.
-- `queue_handout_interval_seconds` has bucket edges at 14460 and 15000 seconds, just above the 4h `interval_candidate`. Before, on-time candidate handouts fell in the 4h to 6h bucket, and `histogram_quantile` put them about an hour late.
-- `monitor-api` takes the age of an agent's MQTT status only from a retained status replayed on subscribe. A live status counts as current. With a broker that caps message expiry below the 24 hours agents set, agents no longer look offline all the time, only after a `monitor-api` restart or reconnect until each agent republishes its status (every 5 minutes).
-
-### Selector
-- Fix: a candidate of a monitor in the server's own account was moved to reserve and then paused in the same review, which logged a trial end. It is now only paused.
-- Fix: an unhealthy active or testing monitor kept its /20 (/44) place, so a healthy monitor in the same network got a `network_diversity` violation and could be swapped out while the unhealthy one stayed.
-- Fix: a monitor without recent samples counted as the best monitor of its account, so a healthy monitor of the same account got a `limit` violation and could be swapped out. The account limit now ranks an account's monitors as for promotions, so the monitor without samples or an unhealthy one gets the violation.
-- Fix: a server 5 or more candidates short got no trials at all when the batch's network and account spread refused every `reserve` row. It now gets the single `trial_start` every `trial_every`, as a server fewer than 5 short does.
-- Fix: a server that was never reviewed was reviewed last among the servers that are due, so with more than 10 overdue servers a new server could wait until the backlog cleared. It now comes first.
-- Fix: `selector_monitor_servers` counted rows on deleted servers.
-- Fix: a database error other than a deadlock in one server's review (a lock or statement timeout, a dropped connection) made the selector exit, and after a restart the same server failed first again. The review is now rolled back and retried a minute later like a deadlock, and counted in `selector_reviews_failed_total{reason="other"}`. `selector once` still reviews the other servers, then exits with an error.
-- Fix: a server with more active monitors than its target kept one too many after a review that also demoted an unhealthy or silent active monitor.
-- Fix: testing → active swaps could use more than the review's promotion limit, which left no promotions for candidates in that review.
-- Fix: a server that started a review without testing monitors could end it with more testing monitors than its target, until the next review demoted the extra ones.
-- Fix: an active or testing monitor in the server's own account or subnet that was also over its account's limit got a `limit` violation and stayed until a swap replaced it. It now gets the `account` or `network_same_subnet` violation and is paused.
-- Fix: an active or testing monitor in the server's own account or subnet still took one of its account's slots while it was paused, so another monitor of the account got a `limit` violation and the account ended the review one monitor below its limit.
-- Fix: on a server with more active monitors than its target, removing globally paused or deleted monitors used up the review's active demotion limit when they were removed, so the excess active monitors stayed until the next review.
-- Fix: the safe threshold that keeps unhealthy active and testing monitors on a server (target - 2 active, 3 testing) was checked against the counts before globally paused or deleted monitors were removed from the server, so a review could leave a server below it, for example with 3 active monitors instead of 5.
-- Fix: a free testing slot could be filled with an unhealthy candidate, which the next review demoted again, using the server's daily promotions. Candidates that are unhealthy now only fill testing slots on a server without testing monitors.
+## v4.3.3
 
 ### Agent
-- When one address is deleted on the server, the agent logs it once at WARN, for example `IPv6 address 2001:db8::1 was deleted from monitor ...; IPv6 monitoring stopped; run 'ntppool-agent setup' to register it again`, and stops `GetServers`, `GetConfig` and result submissions for that address. The other address carries on. When `ntppool-agent setup` makes the address active again, the agent picks it up without a restart.
-- When the whole monitor is deleted, the agent logs it at WARN, repeats the message once an hour, and stops all work: both addresses, MQTT, config reloads and token refreshes. It keeps running and starts again in the same process after a new `ntppool-agent setup`. The deletion is kept in `state.json`, so a restarted agent doesn't call the api until it is registered again.
-- Only an explicit signal from the servers counts as a deletion. Other errors are handled as before. When the api rejects the API key without such a signal, the agent logs `API key not accepted; if the monitor was deleted, run 'ntppool-agent setup' to register again`.
-- With `--once` or `--sanity-only`, a deleted address or monitor makes the agent log the message and exit with an error, after it has tested the addresses that are still active. A paused or pending address is skipped instead of waited for.
-- When the server lists a new address for an IP version, for example after `ntppool-agent setup` replaced it, the agent switches to the new address without a restart.
-- `ntppool-agent api ok` reports a deleted address or monitor, and checks `GetConfig` for each active or testing address.
-- The agent drops its certificate when `ntppool-agent setup` stores a new API key, and requests a new one when the certificate is for another monitor name. A monitor registered again under a new name no longer keeps using the old certificate.
-- The message for an IP version that isn't active names its status, for example `IPv6 status is paused, waiting for activation`.
-- New metric `monitor.status`.
-- Fix: an IP version that had no address when the agent started was never monitored, even after it got one, until the agent restarted. It now waits for an address and starts when it is active.
-- Fix: when the first config from `monitor-api` for an IP version had no base checks, the agent asked again only after an hour and monitored nothing until then. It now asks again after 10 seconds, waiting longer after each try, up to 20 minutes.
-- Fix: `--once` checked 9 servers when `monitor-api` handed out more than 10. It now checks 10.
-- Fix: stopping the agent before it had connected to the MQTT broker logged `monitor error` and exited with an error.
-- Fix: with `--debug`, the OTLP log level from `monitor-api` (`info` unless the monitor has its own level) replaced the debug level once the agent got its config. `--debug` now keeps OTLP logs at debug. The server's level is still cached for the next start without `--debug`.
+- Deleting one address stops checks for that address. The other IP version keeps monitoring. Deleting the whole monitor stops checks and API polling, even after a restart. The agent logs a warning that says to run `ntppool-agent setup` to register again. The running agent picks up the new registration and certificate.
+- `ntppool-agent api ok` checks each active or testing address and reports deletions. With `--once` or `--sanity-only`, the agent finishes checking any remaining live address before reporting a deletion as an error. The new `monitor.status` metric reports the status of each IP version.
+- Fix: an agent now starts monitoring an IP version that gets its first address after startup. It also picks up replacement addresses without a restart.
+- Fix: if the first configuration has no base checks, the agent retries after 10 seconds. Previously that IP version could sit idle for an hour.
+- Fix: `--debug` keeps OTLP logging at debug after the agent receives its configuration.
+- Fix: `--once` checks all 10 servers when it gets a larger batch. It checked 9.
+- Fix: stopping the agent before it connected to the MQTT broker exited with an error.
+
+### Selector
+- Fix: new servers get their first review ahead of overdue repeat reviews. A database error during one server's review schedules a retry a minute later and lets other reviews continue. `selector once` reports failures after processing the other servers.
+- Fix: healthy monitors now keep their place when an unhealthy monitor shares their network, or an unhealthy or silent monitor shares their account. Monitors in the server's own account or subnet are paused and leave an account slot available for an eligible monitor.
+- Fix: servers short of candidates can still start a single trial when network or account limits rule out a batch. Servers with testing monitors no longer spend their daily promotions repeatedly promoting unhealthy candidates.
+- Fix: a review now accounts for monitors it has already removed or promoted when enforcing active and testing targets. Removing paused or deleted monitors could previously leave too few active monitors, and a server starting with no testing monitors could finish above its target.
+
+### Server
+- Fix: `monitor-api` exits on startup errors so the service can restart. Previously the process could stay up without serving requests.
+- Fix: agents stay listed as online when the MQTT broker caps message expiry. After a restart or reconnect, `monitor-api` may still show an agent as offline until its next status update, normally within five minutes.
+- Fix: `monitor-api db settings` counts current monitors and includes the faster checks for new candidates in its load estimates. Monitoring metrics now drop stale live-server counts, exclude deleted servers from monitor assignments, and show candidate handouts near the four-hour interval more accurately.
 
 ## v4.3.2
 
