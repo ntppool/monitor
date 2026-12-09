@@ -441,12 +441,11 @@ func TestHTTPConfigBothDeletedSaveError(t *testing.T) {
 			}
 
 			if tt.saveFails {
-				// state.json can't be written
-				stateDir := filepath.Join(env.tmpDir, env.cfg.Env().String())
-				if err := os.Chmod(stateDir, 0o500); err != nil {
-					t.Fatalf("chmod: %v", err)
+				// A directory blocks the temporary file even when running as root.
+				tmpPath := filepath.Join(env.tmpDir, env.cfg.Env().String(), stateFile+".tmp")
+				if err := os.Mkdir(tmpPath, 0o700); err != nil {
+					t.Fatalf("block temporary state file: %v", err)
 				}
-				t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
 			}
 
 			var buf bytes.Buffer
